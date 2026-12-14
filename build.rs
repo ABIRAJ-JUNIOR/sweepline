@@ -9,7 +9,8 @@ fn main() {
         res.set_icon("assets/sweepline.ico")
             .set("ProductName", "Sweepline")
             .set("FileDescription", "Sweepline PC Cleanup")
-            .set("CompanyName", "Sweepline");
+            .set("CompanyName", "Abiraj Vijayanathan")
+            .set("LegalCopyright", "© Abiraj Vijayanathan · github.com/ABIRAJ-JUNIOR");
         res.compile().expect("embed Windows resources (icon, version info)");
     }
 }

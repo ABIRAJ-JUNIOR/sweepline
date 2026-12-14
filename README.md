@@ -47,6 +47,7 @@ Delivery Optimization caches.
 Options:
 - `--scan` start a scan right after launch
 - `--results` (with `--scan`) open the file list instead of the overview
+- `--settings` open the Settings tab (version, developer and GitHub links are at the top)
 
 > If the project lives in a very deep folder and linking fails with
 > `LNK1104`, the path is too long for the MSVC linker. Build with a short

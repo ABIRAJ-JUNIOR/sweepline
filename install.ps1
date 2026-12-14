@@ -86,7 +86,7 @@ New-Item -Path $UninstKey -Force | Out-Null
 $props = @{
     DisplayName     = 'Sweepline'
     DisplayVersion  = "$version"
-    Publisher       = 'Sweepline'
+    Publisher       = 'Abiraj Vijayanathan'
     DisplayIcon     = "$Exe,0"
     InstallLocation = $InstallDir
     UninstallString = $uninstallCmd

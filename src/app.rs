@@ -25,6 +25,10 @@ use crate::widgets;
 /// Width of the invisible resize border around the borderless window.
 const RESIZE_MARGIN: f32 = 5.0;
 
+/// Shown in Settings › About (also recorded as `authors` in Cargo.toml).
+const DEVELOPER: &str = "Abiraj Vijayanathan";
+const GITHUB_USER: &str = "ABIRAJ-JUNIOR";
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
     Overview,
@@ -147,7 +151,7 @@ impl CleanerApp {
             results: (0..n).map(|_| None).collect(),
             live: vec![(0, 0); n],
             policy: Arc::new(SafetyPolicy::from_env()),
-            view: View::Overview,
+            view: if std::env::args().any(|a| a == "--settings") { View::Settings } else { View::Overview },
             filter_cat: None,
             search: String::new(),
             sort: SortCol::Size,
@@ -1398,6 +1402,39 @@ impl CleanerApp {
             ui.set_max_width(760.0);
             widgets::card(ui, |ui| {
                 ui.set_width(ui.available_width());
+                widgets::section_title(ui, "About");
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(44.0, 44.0), Sense::hover());
+                    logo::paint(ui.painter(), r);
+                    ui.add_space(6.0);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("Sweepline").size(17.0).strong().color(TEXT));
+                        ui.label(RichText::new(format!("Version {} · built with Rust and egui", env!("CARGO_PKG_VERSION"))).size(12.5).color(TEXT_DIM));
+                    });
+                });
+                ui.add_space(10.0);
+                let repo = env!("CARGO_PKG_REPOSITORY");
+                egui::Grid::new("about_grid").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
+                    ui.label(RichText::new("Developer").size(12.5).color(TEXT_FAINT));
+                    ui.label(RichText::new(DEVELOPER).size(13.0).color(TEXT));
+                    ui.end_row();
+                    ui.label(RichText::new("GitHub").size(12.5).color(TEXT_FAINT));
+                    ui.hyperlink_to(RichText::new(format!("@{GITHUB_USER}")).size(13.0), format!("https://github.com/{GITHUB_USER}"));
+                    ui.end_row();
+                    ui.label(RichText::new("Source code").size(12.5).color(TEXT_FAINT));
+                    ui.hyperlink_to(RichText::new(repo.trim_start_matches("https://")).size(13.0), repo);
+                    ui.end_row();
+                    ui.label(RichText::new("Updates").size(12.5).color(TEXT_FAINT));
+                    ui.hyperlink_to(RichText::new("Latest release").size(13.0), format!("{repo}/releases/latest"));
+                    ui.end_row();
+                });
+                ui.add_space(8.0);
+                ui.label(RichText::new("Tip: run as administrator to include Windows Update and Delivery Optimization caches.").size(12.0).color(TEXT_FAINT));
+            });
+            ui.add_space(12.0);
+            widgets::card(ui, |ui| {
+                ui.set_width(ui.available_width());
                 widgets::section_title(ui, "Deletion method");
                 ui.add_space(6.0);
                 ui.add_enabled_ui(!busy, |ui| {
@@ -1441,13 +1478,6 @@ impl CleanerApp {
                         ui.label(RichText::new(p).monospace().size(12.0).color(TEXT_DIM));
                     });
                 }
-            });
-            ui.add_space(12.0);
-            widgets::card(ui, |ui| {
-                ui.set_width(ui.available_width());
-                widgets::section_title(ui, "About");
-                ui.label(RichText::new(format!("Sweepline {} · built with Rust and egui", env!("CARGO_PKG_VERSION"))).color(TEXT_DIM));
-                ui.label(RichText::new("Tip: run as administrator to include Windows Update and Delivery Optimization caches.").size(12.0).color(TEXT_FAINT));
             });
         });
     }

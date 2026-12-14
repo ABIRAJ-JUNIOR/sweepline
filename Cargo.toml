@@ -1,8 +1,10 @@
 [package]
 name = "sweepline"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2021"
 description = "Personal Windows cleanup utility: finds temp, cache and junk files and removes them safely."
+authors = ["Abiraj Vijayanathan"]
+repository = "https://github.com/ABIRAJ-JUNIOR/sweepline"
 
 [dependencies]
 eframe = "0.31"

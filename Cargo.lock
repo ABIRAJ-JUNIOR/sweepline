@@ -2994,7 +2994,7 @@ dependencies = [
 
 [[package]]
 name = "sweepline"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "chrono",
  "eframe",
