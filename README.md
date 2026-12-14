@@ -14,6 +14,26 @@ No installation needed: double-click the `.exe` to run it (Windows 10/11).
 > not code-signed. Click **More info → Run anyway**. You can compare the
 > file's SHA-256 with the one listed in the release notes.
 
+## Install (Start menu + Windows search)
+
+To have Sweepline show up when you search for it, install it with
+`install.ps1` (attached to every release, also in this repo). It needs no admin
+rights and installs for the current user only:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+This downloads the latest release to `%LOCALAPPDATA%\Programs\Sweepline`, adds a
+Start menu shortcut and lists Sweepline under **Settings → Apps → Installed
+apps**, where you can uninstall it. Options:
+
+- `-Source .\Sweepline.exe` install an exe you already have instead of downloading
+- `-DesktopShortcut` also add a desktop shortcut
+- `-Uninstall` remove the app, its shortcuts and its Installed apps entry
+
+Run the same command again to update to the newest release.
+
 ## Build & run
 
 ```powershell

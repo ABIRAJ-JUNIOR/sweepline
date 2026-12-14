@@ -133,17 +133,22 @@ fn in_spark(x: f32, y: f32) -> bool {
 /// RGBA pixels for the window and taskbar icon.
 pub fn icon_data() -> egui::IconData {
     const SIZE: u32 = 128;
+    egui::IconData { rgba: icon_rgba(SIZE), width: SIZE, height: SIZE }
+}
+
+/// Rasterize the mark at `size` × `size` (straight RGBA, row-major).
+pub fn icon_rgba(size: u32) -> Vec<u8> {
     const SS: u32 = 4; // supersampling per axis
-    let half_w = stroke_width(SIZE as f32) / 2.0;
+    let half_w = stroke_width(size as f32) / 2.0;
     let line = s_polyline();
-    let mut rgba = Vec::with_capacity((SIZE * SIZE * 4) as usize);
-    for py in 0..SIZE {
-        for px in 0..SIZE {
+    let mut rgba = Vec::with_capacity((size * size * 4) as usize);
+    for py in 0..size {
+        for px in 0..size {
             let (mut tile, mut white) = (0u32, 0u32);
             for sy in 0..SS {
                 for sx in 0..SS {
-                    let x = (px as f32 + (sx as f32 + 0.5) / SS as f32) / SIZE as f32 * GRID;
-                    let y = (py as f32 + (sy as f32 + 0.5) / SS as f32) / SIZE as f32 * GRID;
+                    let x = (px as f32 + (sx as f32 + 0.5) / SS as f32) / size as f32 * GRID;
+                    let y = (py as f32 + (sy as f32 + 0.5) / SS as f32) / size as f32 * GRID;
                     if in_tile(x, y) {
                         tile += 1;
                         let on_s = line.windows(2).any(|s| dist_to_segment((x, y), s[0], s[1]) <= half_w);
@@ -161,7 +166,58 @@ pub fn icon_data() -> egui::IconData {
             rgba.push((tile as f32 / n * 255.0).round() as u8);
         }
     }
-    egui::IconData { rgba, width: SIZE, height: SIZE }
+    rgba
+}
+
+/// Encode a Windows .ico holding the mark at the usual icon sizes, each as a
+/// 32-bit BGRA bitmap. Used to (re)generate `assets/sweepline.ico`, which
+/// build.rs embeds in the exe for Explorer, the Start menu and search.
+#[cfg(test)]
+pub fn ico_bytes() -> Vec<u8> {
+    const SIZES: [u32; 7] = [16, 24, 32, 48, 64, 128, 256];
+    let images: Vec<Vec<u8>> = SIZES
+        .iter()
+        .map(|&s| {
+            let rgba = icon_rgba(s);
+            let mask_row = ((s + 31) / 32 * 4) as usize; // 1-bit AND mask, rows padded to 4 bytes
+            let mut b = Vec::new();
+            // BITMAPINFOHEADER (height covers colour + mask).
+            for v in [40u32, s, s * 2] {
+                b.extend_from_slice(&v.to_le_bytes());
+            }
+            b.extend_from_slice(&1u16.to_le_bytes());
+            b.extend_from_slice(&32u16.to_le_bytes());
+            for _ in 0..6 {
+                b.extend_from_slice(&0u32.to_le_bytes());
+            }
+            for y in (0..s).rev() {
+                for x in 0..s {
+                    let i = ((y * s + x) * 4) as usize;
+                    b.extend_from_slice(&[rgba[i + 2], rgba[i + 1], rgba[i], rgba[i + 3]]);
+                }
+            }
+            b.resize(b.len() + mask_row * s as usize, 0);
+            b
+        })
+        .collect();
+
+    let mut out = Vec::new();
+    out.extend_from_slice(&[0, 0, 1, 0]);
+    out.extend_from_slice(&(SIZES.len() as u16).to_le_bytes());
+    let mut offset = 6 + 16 * SIZES.len() as u32;
+    for (s, img) in SIZES.iter().zip(&images) {
+        let dim = if *s >= 256 { 0 } else { *s as u8 };
+        out.extend_from_slice(&[dim, dim, 0, 0]);
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&32u16.to_le_bytes());
+        out.extend_from_slice(&(img.len() as u32).to_le_bytes());
+        out.extend_from_slice(&offset.to_le_bytes());
+        offset += img.len() as u32;
+    }
+    for img in images {
+        out.extend_from_slice(&img);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -181,5 +237,19 @@ mod tests {
         assert_eq!(px(60.0, 60.0), [255, 255, 255, 255], "middle of the S is white");
         assert_eq!(px(94.0, 22.0), [255, 255, 255, 255], "spark centre is white");
         assert_eq!(px(18.0, 72.0), [TILE[0], TILE[1], TILE[2], 255], "tile is Sweep Orange");
+    }
+
+    /// The committed assets/sweepline.ico must match the current mark.
+    /// After changing the logo, regenerate it with
+    /// `UPDATE_ICON=1 cargo test logo` and commit the new file.
+    #[test]
+    fn embedded_ico_is_up_to_date() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/sweepline.ico");
+        let fresh = ico_bytes();
+        if std::env::var_os("UPDATE_ICON").is_some() {
+            std::fs::write(path, &fresh).expect("write icon");
+        }
+        let on_disk = std::fs::read(path).expect("assets/sweepline.ico exists");
+        assert!(on_disk == fresh, "assets/sweepline.ico is stale: run UPDATE_ICON=1 cargo test logo");
     }
 }
