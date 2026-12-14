@@ -43,7 +43,7 @@ if ($Uninstall) {
     if (Test-Path $UninstKey) { Remove-Item $UninstKey -Recurse -Force }
     if (Test-Path $InstallDir) {
         # This script may be running from inside the folder: remove it once we exit.
-        Start-Process -WindowStyle Hidden cmd.exe -ArgumentList "/c timeout /t 2 >nul & rmdir /s /q `"$InstallDir`""
+        Start-Process -WindowStyle Hidden cmd.exe -ArgumentList "/c ping 127.0.0.1 -n 3 >nul & rmdir /s /q `"$InstallDir`""
     }
     Write-Host 'Sweepline has been uninstalled.' -ForegroundColor Green
     return

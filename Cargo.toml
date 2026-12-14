@@ -1,10 +1,22 @@
-[package]
-name = "sweepline"
-version = "0.1.4"
+[workspace]
+# `setup` builds Sweepline-Setup.exe around the app's exe (see build-setup.ps1).
+# Plain `cargo build` / `cargo test` here still only build the app itself.
+members = ["setup"]
+default-members = ["."]
+
+[workspace.package]
+version = "0.1.5"
 edition = "2021"
-description = "Personal Windows cleanup utility: finds temp, cache and junk files and removes them safely."
 authors = ["Abiraj Vijayanathan"]
 repository = "https://github.com/ABIRAJ-JUNIOR/sweepline"
+
+[package]
+name = "sweepline"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Personal Windows cleanup utility: finds temp, cache and junk files and removes them safely."
 
 [dependencies]
 eframe = "0.31"

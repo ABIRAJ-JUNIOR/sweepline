@@ -4,21 +4,42 @@ A personal Windows cleanup utility written in Rust with an egui/eframe UI laid
 out like a modern API client: icon rail, collapsible category sidebar, tabbed
 workspace with a "request bar", bottom console and status bar.
 
-## Download
+## Download & install
 
 **[⬇ Download Sweepline for Windows (64-bit)](https://github.com/ABIRAJ-JUNIOR/sweepline/releases/latest)**
-— open the latest release and download `Sweepline-v…-windows-x64.exe`.
-No installation needed: double-click the `.exe` to run it (Windows 10/11).
+— open the latest release and download **`Sweepline-Setup-v….exe`**, then
+double-click it and press **Install**. No administrator rights needed.
+
+The setup installs Sweepline for your user account, adds it to the Start menu
+(so Windows search finds it), can add a desktop shortcut, and lists it under
+**Settings → Apps → Installed apps**, where you can uninstall it. Running a
+newer setup updates an existing install.
+
+Prefer no installation? Download `Sweepline-v…-windows-x64.exe` instead and
+double-click it to run it directly (Windows 10/11).
 
 > Windows SmartScreen may say "Windows protected your PC" because the app is
 > not code-signed. Click **More info → Run anyway**. You can compare the
 > file's SHA-256 with the one listed in the release notes.
 
-## Install (Start menu + Windows search)
+## Building the installer
 
-To have Sweepline show up when you search for it, install it with
-`install.ps1` (attached to every release, also in this repo). It needs no admin
-rights and installs for the current user only:
+```powershell
+.\build-setup.ps1                                                   # -> dist\Sweepline-Setup-v<version>.exe
+powershell -ExecutionPolicy Bypass -File .\setup\test-install.ps1   # end-to-end install/uninstall test
+```
+
+`build-setup.ps1` builds the app, then the `setup` crate with the app embedded.
+The test runs the setup in a test mode (`SWEEPLINE_SETUP_TEST`) that uses its
+own folder, registry key and shortcut names, so it never touches a real install.
+The setup also accepts `--silent` (with `--desktop-shortcut`) and
+`--uninstall --silent` for scripted use.
+
+## Install from the command line (alternative)
+
+`install.ps1` (attached to every release, also in this repo) does the same as
+the setup from PowerShell. It needs no admin rights and installs for the
+current user only:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
