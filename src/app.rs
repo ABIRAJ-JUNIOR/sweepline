@@ -53,15 +53,6 @@ impl View {
             View::Settings => "⚙",
         }
     }
-
-    fn rail_label(self) -> &'static str {
-        match self {
-            View::Overview => "Overview",
-            View::Results => "Results",
-            View::History => "History",
-            View::Settings => "Settings",
-        }
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -630,21 +621,6 @@ impl CleanerApp {
                 Stroke::new(1.0_f32, BORDER_STRONG),
                 egui::StrokeKind::Inside,
             );
-    }
-
-    fn rail(&mut self, ctx: &egui::Context) {
-        egui::SidePanel::left("rail")
-            .exact_width(78.0)
-            .resizable(false)
-            .frame(Frame::new().fill(PANEL).stroke(Stroke::new(1.0_f32, BORDER)))
-            .show(ctx, |ui| {
-                ui.add_space(8.0);
-                for view in View::ALL {
-                    if widgets::rail_button(ui, view.icon(), view.rail_label(), self.view == view).clicked() {
-                        self.view = view;
-                    }
-                }
-            });
     }
 
     fn sidebar(&mut self, ctx: &egui::Context) {
@@ -1698,7 +1674,6 @@ impl eframe::App for CleanerApp {
         if self.console_open {
             self.console(ctx);
         }
-        self.rail(ctx);
         if matches!(self.view, View::Overview | View::Results) {
             self.sidebar(ctx);
         }

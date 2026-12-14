@@ -170,28 +170,6 @@ pub fn stat_card(ui: &mut Ui, label: &str, value: &str, sub: &str, accent: Color
         });
 }
 
-/// Item in the narrow icon rail on the far left.
-pub fn rail_button(ui: &mut Ui, icon: &str, label: &str, active: bool) -> Response {
-    let size = egui::vec2(ui.available_width(), 60.0);
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let painter = ui.painter();
-    if active {
-        painter.rect_filled(rect.shrink2(egui::vec2(6.0, 2.0)), CornerRadius::same(6), SURFACE);
-        painter.rect_filled(
-            egui::Rect::from_min_size(rect.left_top() + egui::vec2(0.0, 12.0), egui::vec2(3.0, rect.height() - 24.0)),
-            CornerRadius::same(2),
-            ACCENT,
-        );
-    } else if resp.hovered() {
-        painter.rect_filled(rect.shrink2(egui::vec2(6.0, 2.0)), CornerRadius::same(6), SURFACE_HOVER.gamma_multiply(0.6));
-    }
-    let color = if active || resp.hovered() { TEXT } else { TEXT_DIM };
-    let icon_color = if active { ACCENT } else { color };
-    painter.text(rect.center() - egui::vec2(0.0, 9.0), Align2::CENTER_CENTER, icon, FontId::proportional(19.0), icon_color);
-    painter.text(rect.center() + egui::vec2(0.0, 14.0), Align2::CENTER_CENTER, label, FontId::proportional(11.0), color);
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
 /// Browser-style tab in the tab strip above the workspace.
 pub fn tab(ui: &mut Ui, icon: &str, label: &str, active: bool) -> Response {
     let galley_w = ui.fonts(|f| f.layout_no_wrap(label.to_string(), FontId::proportional(13.0), TEXT).size().x);
