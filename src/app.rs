@@ -15,11 +15,15 @@ use egui_extras::{Column, TableBuilder};
 use crate::categories::{self, Category, Group};
 use crate::cleaner::{self, CleanItem, CleanMsg, CleanReport, DeleteMode};
 use crate::logbook::{Level, LogBook};
+use crate::logo;
 use crate::safety::SafetyPolicy;
 use crate::scanner::{self, CategoryScan, Notify, ScanMsg};
 use crate::theme::{self, *};
 use crate::util::{format_age, format_bytes, format_count};
 use crate::widgets;
+
+/// Width of the invisible resize border around the borderless window.
+const RESIZE_MARGIN: f32 = 5.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
@@ -463,92 +467,169 @@ impl CleanerApp {
 
     // -------------------------------------------------------------- layout
 
+    /// Custom title bar (replaces the Windows one): logo and name on the
+    /// left, global search in the middle, mode badge, settings and the
+    /// window buttons on the right. Empty space drags the window and a
+    /// double-click maximizes/restores it.
     fn header(&mut self, ctx: &egui::Context) {
+        const H: f32 = 46.0;
         egui::TopBottomPanel::top("header")
-            .exact_height(50.0)
-            .frame(
-                Frame::new()
-                    .fill(PANEL)
-                    .inner_margin(Margin::symmetric(14, 0))
-                    .stroke(Stroke::new(1.0_f32, BORDER)),
-            )
+            .exact_height(H)
+            .frame(Frame::new().fill(PANEL).stroke(Stroke::new(1.0_f32, BORDER)))
             .show(ctx, |ui| {
-                ui.horizontal_centered(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), Sense::hover());
-                    ui.painter().rect_filled(rect, CornerRadius::same(7), ACCENT);
-                    ui.painter().text(
-                        rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        "S",
-                        egui::FontId::proportional(16.0),
-                        Color32::WHITE,
-                    );
-                    ui.add_space(4.0);
-                    ui.label(RichText::new("Sweepline").size(15.5).strong().color(TEXT));
-                    ui.label(RichText::new("PC Cleanup").size(12.5).color(TEXT_DIM));
+                let bar = ui.max_rect();
+                let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
 
-                    ui.add_space(28.0);
-                    for (view, label) in [(View::Overview, "Home"), (View::Results, "Files"), (View::History, "History")] {
-                        let active = self.view == view;
-                        let text = RichText::new(label)
-                            .size(13.0)
-                            .color(if active { TEXT } else { TEXT_DIM });
-                        let resp = ui.add(egui::Label::new(if active { text.strong() } else { text }).sense(Sense::click()));
-                        if resp.hovered() {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                        }
-                        if resp.clicked() {
-                            self.view = view;
-                        }
-                        ui.add_space(10.0);
-                    }
+                // Registered first so every widget drawn on top takes priority.
+                let drag = ui.interact(bar, egui::Id::new("title_bar_drag"), Sense::click_and_drag());
+                let near_top_edge = ctx
+                    .input(|i| i.pointer.press_origin())
+                    .is_some_and(|p| p.y <= bar.top() + RESIZE_MARGIN);
+                if drag.double_clicked() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                } else if drag.drag_started_by(egui::PointerButton::Primary) && (maximized || !near_top_edge) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                }
 
-                    // Centered search, like a global search bar.
-                    let search_w = 360.0;
-                    let pad = ((ui.available_width() - search_w) / 2.0 - 120.0).max(12.0);
-                    ui.add_space(pad);
-                    Frame::new()
-                        .fill(SURFACE)
-                        .stroke(Stroke::new(1.0_f32, BORDER_STRONG))
-                        .corner_radius(CornerRadius::same(5))
-                        .inner_margin(Margin::symmetric(10, 4))
-                        .show(ui, |ui| {
-                            ui.set_width(search_w);
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new("🔍").color(TEXT_DIM).size(12.0));
-                                let resp = ui.add(
-                                    egui::TextEdit::singleline(&mut self.search)
-                                        .hint_text("Search scanned files and folders")
-                                        .frame(false)
-                                        .desired_width(f32::INFINITY),
-                                );
-                                if resp.changed() {
-                                    self.rows_dirty = true;
-                                    if self.view != View::Results && !self.search.is_empty() {
-                                        self.view = View::Results;
-                                    }
+                // Left: logo + product name.
+                let mut left = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(bar.shrink2(egui::vec2(16.0, 0.0)))
+                        .layout(Layout::left_to_right(Align::Center)),
+                );
+                let (logo_rect, _) = left.allocate_exact_size(egui::vec2(24.0, 24.0), Sense::hover());
+                logo::paint(left.painter(), logo_rect);
+                left.add_space(4.0);
+                left.add(
+                    egui::Label::new(RichText::new("Sweepline").size(14.5).strong().color(TEXT)).selectable(false),
+                );
+
+                // Centre: search, centred on the whole window like a command bar.
+                let search_w = 440.0_f32.min(bar.width() * 0.36);
+                let search_rect = egui::Rect::from_center_size(bar.center(), egui::vec2(search_w, 30.0));
+                let mut mid = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(search_rect)
+                        .layout(Layout::left_to_right(Align::Center)),
+                );
+                Frame::new()
+                    .fill(SURFACE)
+                    .stroke(Stroke::new(1.0_f32, BORDER_STRONG))
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(Margin::symmetric(10, 0))
+                    .show(&mut mid, |ui| {
+                        ui.set_width(search_w - 22.0);
+                        ui.set_height(28.0);
+                        ui.horizontal_centered(|ui| {
+                            ui.label(RichText::new("🔍").color(TEXT_FAINT).size(12.0));
+                            let resp = ui.add(
+                                egui::TextEdit::singleline(&mut self.search)
+                                    .hint_text("Search scanned files and folders")
+                                    .frame(false)
+                                    .desired_width(f32::INFINITY),
+                            );
+                            if resp.changed() {
+                                self.rows_dirty = true;
+                                if self.view != View::Results && !self.search.is_empty() {
+                                    self.view = View::Results;
                                 }
-                            });
+                            }
                         });
-
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .add(egui::Button::new(RichText::new("⚙").size(15.0)).frame(false))
-                            .on_hover_text("Settings")
-                            .clicked()
-                        {
-                            self.view = View::Settings;
-                        }
-                        ui.add_space(6.0);
-                        let (text, color) = match self.mode {
-                            DeleteMode::RecycleBin => ("RECYCLE BIN MODE", SUCCESS),
-                            DeleteMode::Permanent => ("PERMANENT MODE", DANGER),
-                        };
-                        widgets::badge(ui, text, color)
-                            .on_hover_text("How selected files are removed. Change it in Settings.");
                     });
-                });
+
+                // Right: window buttons flush with the edge, then app actions.
+                let mut right = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(bar)
+                        .layout(Layout::right_to_left(Align::Center)),
+                );
+                right.spacing_mut().item_spacing.x = 0.0;
+                if widgets::window_button(&mut right, widgets::WindowButton::Close, H)
+                    .on_hover_text("Close")
+                    .clicked()
+                {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                let (kind, tip) = if maximized {
+                    (widgets::WindowButton::Restore, "Restore")
+                } else {
+                    (widgets::WindowButton::Maximize, "Maximize")
+                };
+                if widgets::window_button(&mut right, kind, H).on_hover_text(tip).clicked() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                }
+                if widgets::window_button(&mut right, widgets::WindowButton::Minimize, H)
+                    .on_hover_text("Minimize")
+                    .clicked()
+                {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                }
+                right.add_space(10.0);
+                right.spacing_mut().item_spacing.x = 10.0;
+                if right
+                    .add(egui::Button::new(RichText::new("⚙").size(15.0).color(TEXT_DIM)).frame(false))
+                    .on_hover_text("Settings")
+                    .clicked()
+                {
+                    self.view = View::Settings;
+                }
+                let (text, color) = match self.mode {
+                    DeleteMode::RecycleBin => ("RECYCLE BIN MODE", SUCCESS),
+                    DeleteMode::Permanent => ("PERMANENT MODE", DANGER),
+                };
+                widgets::badge(&mut right, text, color)
+                    .on_hover_text("How selected files are removed. Change it in Settings.");
             });
+    }
+
+    /// Borderless windows have no native resize border, so provide one:
+    /// hovering the outer few pixels shows a resize cursor and pressing
+    /// there hands the resize over to Windows.
+    fn resize_edges(&self, ctx: &egui::Context) {
+        use egui::viewport::ResizeDirection as Dir;
+        use egui::CursorIcon as Cur;
+        if ctx.input(|i| i.viewport().maximized.unwrap_or(false)) {
+            return;
+        }
+        let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else { return };
+        let r = ctx.screen_rect();
+        let (l, rt, t, b) = (
+            pos.x <= r.left() + RESIZE_MARGIN,
+            pos.x >= r.right() - RESIZE_MARGIN,
+            pos.y <= r.top() + RESIZE_MARGIN,
+            pos.y >= r.bottom() - RESIZE_MARGIN,
+        );
+        let hit = match (l, rt, t, b) {
+            (true, _, true, _) => Some((Dir::NorthWest, Cur::ResizeNwSe)),
+            (_, true, true, _) => Some((Dir::NorthEast, Cur::ResizeNeSw)),
+            (true, _, _, true) => Some((Dir::SouthWest, Cur::ResizeNeSw)),
+            (_, true, _, true) => Some((Dir::SouthEast, Cur::ResizeNwSe)),
+            (true, _, _, _) => Some((Dir::West, Cur::ResizeHorizontal)),
+            (_, true, _, _) => Some((Dir::East, Cur::ResizeHorizontal)),
+            (_, _, true, _) => Some((Dir::North, Cur::ResizeVertical)),
+            (_, _, _, true) => Some((Dir::South, Cur::ResizeVertical)),
+            _ => None,
+        };
+        if let Some((dir, cursor)) = hit {
+            ctx.set_cursor_icon(cursor);
+            if ctx.input(|i| i.pointer.primary_pressed()) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
+            }
+        }
+    }
+
+    /// Thin outline so the borderless window stands out from what is behind it.
+    fn window_outline(&self, ctx: &egui::Context) {
+        if ctx.input(|i| i.viewport().maximized.unwrap_or(false)) {
+            return;
+        }
+        ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("window_outline")))
+            .rect_stroke(
+                ctx.screen_rect(),
+                CornerRadius::ZERO,
+                Stroke::new(1.0_f32, BORDER_STRONG),
+                egui::StrokeKind::Inside,
+            );
     }
 
     fn rail(&mut self, ctx: &egui::Context) {
@@ -678,8 +759,8 @@ impl CleanerApp {
         ui2.painter().circle_filled(dr.center(), 3.5, dot);
 
         let name_color = if available { TEXT } else { TEXT_FAINT };
-        ui2.add(egui::Label::new(RichText::new(cat.name).size(13.0).color(name_color)).truncate().selectable(false));
 
+        // Right column first, then the name fills (and truncates in) what is left.
         ui2.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if !available {
                 ui.label(RichText::new("not found").size(11.0).color(TEXT_FAINT));
@@ -695,6 +776,14 @@ impl CleanerApp {
             } else if cat.needs_admin {
                 widgets::badge(ui, "ADMIN", WARN);
             }
+            ui.add_space(4.0);
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.add(
+                    egui::Label::new(RichText::new(cat.name).size(13.0).color(name_color))
+                        .truncate()
+                        .selectable(false),
+                );
+            });
         });
 
         let cat = &self.categories[i];
@@ -1617,6 +1706,8 @@ impl eframe::App for CleanerApp {
             .frame(Frame::new().fill(BG))
             .show(ctx, |ui| self.central(ui));
 
+        self.window_outline(ctx);
+        self.resize_edges(ctx);
         self.confirm_modal(ctx);
         self.report_modal(ctx);
 

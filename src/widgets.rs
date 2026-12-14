@@ -69,6 +69,60 @@ pub fn badge(ui: &mut Ui, text: &str, color: Color32) -> Response {
     resp
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum WindowButton {
+    Minimize,
+    Maximize,
+    Restore,
+    Close,
+}
+
+/// Title-bar window control, Windows 11 style: full bar height, 46 px wide,
+/// thin line glyphs; close turns red on hover.
+pub fn window_button(ui: &mut Ui, kind: WindowButton, height: f32) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(46.0, height), Sense::click());
+    let painter = ui.painter();
+    let hovered = resp.hovered();
+    if hovered {
+        let fill = if kind == WindowButton::Close {
+            Color32::from_rgb(0xc4, 0x2b, 0x1c)
+        } else {
+            SURFACE_HOVER
+        };
+        painter.rect_filled(rect, CornerRadius::ZERO, fill);
+    }
+    let color = if hovered { Color32::WHITE } else { TEXT_DIM };
+    let stroke = Stroke::new(1.0_f32, color);
+    let c = rect.center();
+    let h = 5.0;
+    match kind {
+        WindowButton::Minimize => {
+            painter.line_segment([egui::pos2(c.x - h, c.y), egui::pos2(c.x + h, c.y)], stroke);
+        }
+        WindowButton::Maximize => {
+            painter.rect_stroke(
+                egui::Rect::from_center_size(c, egui::vec2(2.0 * h, 2.0 * h)),
+                CornerRadius::same(1),
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+        }
+        WindowButton::Restore => {
+            let back = egui::Rect::from_center_size(c + egui::vec2(2.0, -2.0), egui::vec2(8.0, 8.0));
+            let front = egui::Rect::from_center_size(c + egui::vec2(-1.0, 1.0), egui::vec2(8.0, 8.0));
+            painter.line_segment([back.left_top(), back.right_top()], stroke);
+            painter.line_segment([back.right_top(), back.right_bottom()], stroke);
+            painter.rect_filled(front, CornerRadius::ZERO, if hovered { SURFACE_HOVER } else { PANEL });
+            painter.rect_stroke(front, CornerRadius::same(1), stroke, egui::StrokeKind::Inside);
+        }
+        WindowButton::Close => {
+            painter.line_segment([c + egui::vec2(-h, -h), c + egui::vec2(h, h)], stroke);
+            painter.line_segment([c + egui::vec2(-h, h), c + egui::vec2(h, -h)], stroke);
+        }
+    }
+    resp
+}
+
 /// Label in a fixed-width slot, left- or right-aligned, truncated if needed.
 pub fn fixed_label(ui: &mut Ui, width: f32, text: RichText, right: bool) {
     let layout = if right {
