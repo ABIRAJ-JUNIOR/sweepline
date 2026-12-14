@@ -4,6 +4,16 @@ A personal Windows cleanup utility written in Rust with an egui/eframe UI laid
 out like a modern API client: icon rail, collapsible category sidebar, tabbed
 workspace with a "request bar", bottom console and status bar.
 
+## Download
+
+**[⬇ Download Sweepline for Windows (64-bit)](https://github.com/ABIRAJ-JUNIOR/sweepline/releases/latest)**
+— open the latest release and download `Sweepline-v…-windows-x64.exe`.
+No installation needed: double-click the `.exe` to run it (Windows 10/11).
+
+> Windows SmartScreen may say "Windows protected your PC" because the app is
+> not code-signed. Click **More info → Run anyway**. You can compare the
+> file's SHA-256 with the one listed in the release notes.
+
 ## Build & run
 
 ```powershell
