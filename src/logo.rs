@@ -1,19 +1,66 @@
-//! The Sweepline mark: an orange rounded tile with a white four-point
-//! sparkle (a "freshly cleaned" glint) and a small companion sparkle.
-//! The same geometry is painted in the header and rasterized for the
+//! The Sweepline mark: an orange rounded tile with one unbroken white
+//! "sweep" stroke drawing an S, ending in a four-point spark.
+//! The same geometry is painted in the title bar and rasterized for the
 //! window/taskbar icon, so both always match.
+//!
+//! Coordinates are in a 120 × 120 design grid (the same grid as the logo
+//! sheet) and scaled to the target size.
 
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Shape, Stroke};
 
-const TOP: [u8; 3] = [0xff, 0x7a, 0x45];
-const BOTTOM: [u8; 3] = [0xe8, 0x4a, 0x22];
+const GRID: f32 = 120.0;
+/// Sweep Orange.
+const TILE: [u8; 3] = [0xff, 0x6c, 0x37];
+/// Tile corner radius in grid units.
+const TILE_RADIUS: f32 = 28.0;
 
-/// Sparkles as (centre x, centre y, radius) in unit-square coordinates.
-const SPARKLES: [(f32, f32, f32); 2] = [(0.45, 0.55, 0.31), (0.75, 0.27, 0.13)];
-/// How thin the sparkle arms are (inner radius = radius * WAIST).
-const WAIST: f32 = 0.22;
+/// The S, as cubic Bézier segments (start, control 1, control 2, end).
+const S_CURVE: [[(f32, f32); 4]; 6] = [
+    [(82.0, 38.0), (76.0, 29.0), (67.0, 26.0), (58.0, 26.0)],
+    [(58.0, 26.0), (46.0, 26.0), (38.0, 33.0), (38.0, 42.0)],
+    [(38.0, 42.0), (38.0, 52.0), (48.0, 56.0), (60.0, 60.0)],
+    [(60.0, 60.0), (72.0, 64.0), (82.0, 68.0), (82.0, 78.0)],
+    [(82.0, 78.0), (82.0, 88.0), (72.0, 94.0), (60.0, 94.0)],
+    [(60.0, 94.0), (50.0, 94.0), (41.0, 90.0), (36.0, 84.0)],
+];
 
-fn sparkle_points(c: Pos2, r: f32) -> [Pos2; 8] {
+/// Spark: centre and radius in grid units, and how thin its arms are
+/// (inner radius = radius * WAIST).
+const SPARK: (f32, f32, f32) = (94.0, 22.0, 12.0);
+const WAIST: f32 = 0.29;
+
+/// Stroke width in grid units: a little heavier at small sizes so the S
+/// still reads at 16–32 px.
+fn stroke_width(size_px: f32) -> f32 {
+    if size_px >= 48.0 {
+        12.0
+    } else if size_px >= 24.0 {
+        14.0
+    } else {
+        16.0
+    }
+}
+
+/// The S sampled into a polyline, in grid units.
+fn s_polyline() -> Vec<(f32, f32)> {
+    const STEPS: usize = 16;
+    let mut pts = vec![S_CURVE[0][0]];
+    for seg in S_CURVE {
+        let [p0, p1, p2, p3] = seg;
+        for i in 1..=STEPS {
+            let t = i as f32 / STEPS as f32;
+            let u = 1.0 - t;
+            let (a, b, c, d) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
+            pts.push((
+                a * p0.0 + b * p1.0 + c * p2.0 + d * p3.0,
+                a * p0.1 + b * p1.1 + c * p2.1 + d * p3.1,
+            ));
+        }
+    }
+    pts
+}
+
+fn spark_points(c: Pos2, r: f32) -> [Pos2; 8] {
     let i = r * WAIST;
     [
         Pos2::new(c.x, c.y - r),
@@ -30,84 +77,86 @@ fn sparkle_points(c: Pos2, r: f32) -> [Pos2; 8] {
 /// Paint the logo into `rect` (should be square).
 pub fn paint(painter: &egui::Painter, rect: Rect) {
     let s = rect.width();
-    let top = Color32::from_rgb(TOP[0], TOP[1], TOP[2]);
-    let bottom = Color32::from_rgb(BOTTOM[0], BOTTOM[1], BOTTOM[2]);
-    let radius = (s * 0.26) as u8;
-    // Rounded tile: bottom colour underneath, top colour on the upper half,
-    // and a gradient band across the middle to blend them.
-    painter.rect_filled(rect, CornerRadius::same(radius), bottom);
-    let top_half = Rect::from_min_max(rect.min, Pos2::new(rect.max.x, rect.center().y));
-    painter.rect_filled(top_half, CornerRadius { nw: radius, ne: radius, sw: 0, se: 0 }, top);
-    let mid = Rect::from_center_size(rect.center(), egui::vec2(s, s * 0.34));
-    let mut mesh = egui::Mesh::default();
-    mesh.colored_vertex(mid.left_top(), top);
-    mesh.colored_vertex(mid.right_top(), top);
-    mesh.colored_vertex(mid.right_bottom(), bottom);
-    mesh.colored_vertex(mid.left_bottom(), bottom);
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(0, 2, 3);
-    painter.add(Shape::mesh(mesh));
+    let k = s / GRID;
+    let at = |(x, y): (f32, f32)| Pos2::new(rect.min.x + x * k, rect.min.y + y * k);
 
-    for (x, y, r) in SPARKLES {
-        let c = Pos2::new(rect.min.x + x * s, rect.min.y + y * s);
-        let p = sparkle_points(c, r * s);
-        // Draw each arm as a convex kite (centre, inner, tip, inner).
-        for k in 0..4 {
-            let tip = p[k * 2];
-            let a = p[(k * 2 + 7) % 8];
-            let b = p[k * 2 + 1];
-            painter.add(Shape::convex_polygon(vec![c, a, tip, b], Color32::WHITE, Stroke::NONE));
-        }
+    let tile = Color32::from_rgb(TILE[0], TILE[1], TILE[2]);
+    painter.rect_filled(rect, CornerRadius::same((TILE_RADIUS * k).round() as u8), tile);
+
+    // The sweep: a thick polyline with round caps.
+    let w = stroke_width(s) * k;
+    let pts: Vec<Pos2> = s_polyline().into_iter().map(at).collect();
+    painter.add(Shape::line(pts.clone(), Stroke::new(w, Color32::WHITE)));
+    painter.circle_filled(pts[0], w / 2.0, Color32::WHITE);
+    painter.circle_filled(*pts.last().unwrap(), w / 2.0, Color32::WHITE);
+
+    // The spark: each arm a convex kite (centre, inner, tip, inner).
+    let c = at((SPARK.0, SPARK.1));
+    let p = spark_points(c, SPARK.2 * k);
+    for a in 0..4 {
+        let tip = p[a * 2];
+        let l = p[(a * 2 + 7) % 8];
+        let r = p[a * 2 + 1];
+        painter.add(Shape::convex_polygon(vec![c, l, tip, r], Color32::WHITE, Stroke::NONE));
     }
 }
 
 // ---------------------------------------------------------------- raster
 
-fn in_rounded_square(x: f32, y: f32, radius: f32) -> bool {
-    // Unit square [0,1]² with rounded corners.
-    let qx = (x - 0.5).abs() - (0.5 - radius);
-    let qy = (y - 0.5).abs() - (0.5 - radius);
+/// Inside the rounded tile? (grid units)
+fn in_tile(x: f32, y: f32) -> bool {
+    let h = GRID / 2.0;
+    let qx = (x - h).abs() - (h - TILE_RADIUS);
+    let qy = (y - h).abs() - (h - TILE_RADIUS);
     let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
-    outside + qx.max(qy).min(0.0) <= radius
+    outside + qx.max(qy).min(0.0) <= TILE_RADIUS
 }
 
-fn in_sparkle(x: f32, y: f32) -> bool {
-    SPARKLES.iter().any(|&(cx, cy, r)| {
-        let dx = (x - cx).abs() / r;
-        let dy = (y - cy).abs() / r;
-        // Same kite shape as `paint`: inside if below the line from the tip
-        // (1,0) to the waist (WAIST,WAIST), mirrored into all octants.
-        let (a, b) = if dx >= dy { (dx, dy) } else { (dy, dx) };
-        a <= 1.0 && b <= WAIST * (1.0 - a) / (1.0 - WAIST)
-    })
+fn dist_to_segment(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let len2 = dx * dx + dy * dy;
+    let t = if len2 > 0.0 { (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
+    let (cx, cy) = (a.0 + t * dx, a.1 + t * dy);
+    ((p.0 - cx).powi(2) + (p.1 - cy).powi(2)).sqrt()
+}
+
+fn in_spark(x: f32, y: f32) -> bool {
+    let (cx, cy, r) = SPARK;
+    let dx = (x - cx).abs() / r;
+    let dy = (y - cy).abs() / r;
+    // Same kite as `paint`: below the line from the tip (1,0) to the waist
+    // (WAIST,WAIST), mirrored into all octants.
+    let (a, b) = if dx >= dy { (dx, dy) } else { (dy, dx) };
+    a <= 1.0 && b <= WAIST * (1.0 - a) / (1.0 - WAIST)
 }
 
 /// RGBA pixels for the window and taskbar icon.
 pub fn icon_data() -> egui::IconData {
     const SIZE: u32 = 128;
     const SS: u32 = 4; // supersampling per axis
+    let half_w = stroke_width(SIZE as f32) / 2.0;
+    let line = s_polyline();
     let mut rgba = Vec::with_capacity((SIZE * SIZE * 4) as usize);
     for py in 0..SIZE {
         for px in 0..SIZE {
             let (mut tile, mut white) = (0u32, 0u32);
             for sy in 0..SS {
                 for sx in 0..SS {
-                    let x = (px as f32 + (sx as f32 + 0.5) / SS as f32) / SIZE as f32;
-                    let y = (py as f32 + (sy as f32 + 0.5) / SS as f32) / SIZE as f32;
-                    if in_rounded_square(x, y, 0.24) {
+                    let x = (px as f32 + (sx as f32 + 0.5) / SS as f32) / SIZE as f32 * GRID;
+                    let y = (py as f32 + (sy as f32 + 0.5) / SS as f32) / SIZE as f32 * GRID;
+                    if in_tile(x, y) {
                         tile += 1;
-                        if in_sparkle(x, y) {
+                        let on_s = line.windows(2).any(|s| dist_to_segment((x, y), s[0], s[1]) <= half_w);
+                        if on_s || in_spark(x, y) {
                             white += 1;
                         }
                     }
                 }
             }
             let n = (SS * SS) as f32;
-            let t = py as f32 / SIZE as f32;
-            let base: [f32; 3] = [0, 1, 2].map(|i| TOP[i] as f32 * (1.0 - t) + BOTTOM[i] as f32 * t);
             let w = if tile > 0 { white as f32 / tile as f32 } else { 0.0 };
-            for c in base {
-                rgba.push((c * (1.0 - w) + 255.0 * w).round() as u8);
+            for c in TILE {
+                rgba.push((c as f32 * (1.0 - w) + 255.0 * w).round() as u8);
             }
             rgba.push((tile as f32 / n * 255.0).round() as u8);
         }
@@ -120,14 +169,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn icon_has_transparent_corners_and_white_sparkle() {
+    fn icon_has_transparent_corners_white_sweep_and_orange_tile() {
         let icon = icon_data();
-        let px = |x: u32, y: u32| {
+        let px = |gx: f32, gy: f32| {
+            let x = (gx / GRID * icon.width as f32) as u32;
+            let y = (gy / GRID * icon.height as f32) as u32;
             let i = ((y * icon.width + x) * 4) as usize;
-            &icon.rgba[i..i + 4]
+            [icon.rgba[i], icon.rgba[i + 1], icon.rgba[i + 2], icon.rgba[i + 3]]
         };
-        assert_eq!(px(0, 0)[3], 0, "corner is transparent");
-        let c = px((0.45 * 128.0) as u32, (0.55 * 128.0) as u32);
-        assert!(c[0] > 240 && c[1] > 240 && c[2] > 240 && c[3] == 255, "sparkle centre is white");
+        assert_eq!(px(0.0, 0.0)[3], 0, "corner is transparent");
+        assert_eq!(px(60.0, 60.0), [255, 255, 255, 255], "middle of the S is white");
+        assert_eq!(px(94.0, 22.0), [255, 255, 255, 255], "spark centre is white");
+        assert_eq!(px(18.0, 72.0), [TILE[0], TILE[1], TILE[2], 255], "tile is Sweep Orange");
     }
 }
