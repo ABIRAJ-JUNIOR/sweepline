@@ -1,0 +1,57 @@
+# Sweepline — PC Cleanup (Rust)
+
+A personal Windows cleanup utility written in Rust with an egui/eframe UI laid
+out like a modern API client: icon rail, collapsible category sidebar, tabbed
+workspace with a "request bar", bottom console and status bar.
+
+## Build & run
+
+```powershell
+cargo run --release
+```
+
+The executable ends up in `target\release\sweepline.exe` (no console window in
+release builds). Run it as administrator to include the Windows Update and
+Delivery Optimization caches.
+
+Options:
+- `--scan` start a scan right after launch
+- `--results` (with `--scan`) open the file list instead of the overview
+
+> If the project lives in a very deep folder and linking fails with
+> `LNK1104`, the path is too long for the MSVC linker. Build with a short
+> target folder: `$env:CARGO_TARGET_DIR = "C:\build\sweepline"`.
+
+## What it cleans
+
+Windows: user/system Temp, thumbnail cache, WinINet cache, DirectX/NVIDIA/AMD
+shader caches, crash dumps, error reports, Windows Update downloads*,
+Delivery Optimization cache*.
+Browsers: Chrome, Edge, Brave (all profiles, cache folders only), Firefox cache2.
+Apps: VS Code, Discord, Slack, Teams (classic) caches.
+Developer (off by default): npm, pip, Yarn, NuGet, Cargo registry caches.
+
+\* needs administrator rights; off by default.
+
+## Safety
+
+- Only known cache/temp folders are scanned; nothing is deleted during a scan.
+- Files modified within the last N hours (default 24) are skipped.
+- A cleanup location may never be a drive root, the Windows folder, a user
+  profile, AppData itself, Program Files, etc.
+- Protected folders (System32, WinSxS, Installer, Program Files, Documents,
+  Desktop, Downloads, Pictures, OneDrive, ...) can never be deleted from.
+- Symlinks and junctions are never followed or deleted.
+- Right before removal each file is re-checked: still inside its location
+  (also after resolving the real path), unchanged size and date, regular file.
+- Default mode moves files to the Recycle Bin; permanent deletion is opt-in
+  in Settings, and every cleanup needs an explicit confirmation.
+
+## Tests
+
+```powershell
+cargo test
+```
+
+Covers the path rules, protected-folder blocking, "changed since scan"
+skipping and empty-folder pruning (on real temporary files).
