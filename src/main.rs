@@ -4,6 +4,7 @@
 mod app;
 mod categories;
 mod cleaner;
+mod history;
 mod logbook;
 mod logo;
 mod safety;

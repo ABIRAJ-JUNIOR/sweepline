@@ -14,6 +14,7 @@ use egui_extras::{Column, TableBuilder};
 
 use crate::categories::{self, Category, Group};
 use crate::cleaner::{self, CleanItem, CleanMsg, CleanReport, DeleteMode};
+use crate::history::{self, HistoryEntry, HistoryStore};
 use crate::logbook::{Level, LogBook};
 use crate::logo;
 use crate::safety::SafetyPolicy;
@@ -119,7 +120,10 @@ pub struct CleanerApp {
 
     confirm: Option<ConfirmState>,
     report_popup: Option<CleanReport>,
-    history: Vec<CleanReport>,
+    /// Saved cleanups, newest first (persisted in history.json).
+    history: Vec<HistoryEntry>,
+    history_store: HistoryStore,
+    confirm_clear_history: bool,
 
     log: LogBook,
     console_open: bool,
@@ -145,13 +149,32 @@ impl CleanerApp {
             Level::Info,
             "Safety: protected folders are locked, links/junctions are never followed, files are re-verified before removal.",
         );
+        let history_store = HistoryStore::default_location();
+        let history = match history_store.load() {
+            Ok(h) => {
+                if !h.is_empty() {
+                    log.push(Level::Info, format!("Loaded {} past cleanups from {}.", h.len(), history_store.path().display()));
+                }
+                h
+            }
+            Err(e) => {
+                log.push(Level::Warn, e);
+                Vec::new()
+            }
+        };
         Self {
             categories,
             enabled,
             results: (0..n).map(|_| None).collect(),
             live: vec![(0, 0); n],
             policy: Arc::new(SafetyPolicy::from_env()),
-            view: if std::env::args().any(|a| a == "--settings") { View::Settings } else { View::Overview },
+            view: if std::env::args().any(|a| a == "--settings") {
+                View::Settings
+            } else if std::env::args().any(|a| a == "--history") {
+                View::History
+            } else {
+                View::Overview
+            },
             filter_cat: None,
             search: String::new(),
             sort: SortCol::Size,
@@ -165,7 +188,9 @@ impl CleanerApp {
             mode: DeleteMode::RecycleBin,
             confirm: None,
             report_popup: None,
-            history: Vec::new(),
+            history,
+            history_store,
+            confirm_clear_history: false,
             log,
             console_open: false,
             autoscan: std::env::args().any(|a| a == "--scan"),
@@ -358,9 +383,17 @@ impl CleanerApp {
             if let Some(report) = finished {
                 self.clean = None;
                 self.apply_report(&report);
-                self.history.insert(0, report.clone());
+                self.history.insert(0, HistoryEntry::from_report(&report));
+                self.history.truncate(history::MAX_ENTRIES);
+                self.save_history();
                 self.report_popup = Some(report);
             }
+        }
+    }
+
+    fn save_history(&mut self) {
+        if let Err(e) = self.history_store.save(&self.history) {
+            self.log.push(Level::Warn, e);
         }
     }
 
@@ -1356,12 +1389,41 @@ impl CleanerApp {
             ui.vertical_centered(|ui| {
                 ui.add_space(40.0);
                 ui.label(RichText::new("No cleanups yet").size(18.0).strong().color(TEXT));
-                ui.label(RichText::new("Completed cleanups from this session appear here.").color(TEXT_DIM));
+                ui.label(RichText::new("Every cleanup you run is listed here, and kept after you close Sweepline.").color(TEXT_DIM));
             });
             return;
         }
         let total: u64 = self.history.iter().map(|h| h.bytes).sum();
-        ui.label(RichText::new(format!("{} recovered this session", format_bytes(total))).size(16.0).strong().color(TEXT));
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!(
+                    "{} recovered in {} cleanup{}",
+                    format_bytes(total),
+                    format_count(self.history.len() as u64),
+                    if self.history.len() == 1 { "" } else { "s" }
+                ))
+                .size(16.0)
+                .strong()
+                .color(TEXT),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if self.confirm_clear_history {
+                    if widgets::secondary_button(ui, "Cancel", true).clicked() {
+                        self.confirm_clear_history = false;
+                    }
+                    if widgets::danger_button(ui, "Clear", true).clicked() {
+                        let n = self.history.len();
+                        self.history.clear();
+                        self.save_history();
+                        self.confirm_clear_history = false;
+                        self.log.push(Level::Info, format!("Cleared {n} history entries."));
+                    }
+                    ui.label(RichText::new("Clear the whole cleanup history? Cleaned files are not affected.").size(12.5).color(TEXT_DIM));
+                } else if widgets::secondary_button(ui, "Clear history", true).clicked() {
+                    self.confirm_clear_history = true;
+                }
+            });
+        });
         ui.add_space(10.0);
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             for h in &self.history {
@@ -1370,8 +1432,12 @@ impl CleanerApp {
                     ui.horizontal(|ui| {
                         let (color, icon) = if h.failed == 0 && h.skipped_safety == 0 { (SUCCESS, "✔") } else { (WARN, "⚠") };
                         ui.label(RichText::new(icon).color(color).size(16.0));
-                        ui.label(RichText::new(h.finished_at.format("%d %b %Y, %H:%M:%S").to_string()).strong().color(TEXT));
-                        widgets::badge(ui, &h.mode.label().to_uppercase(), if h.mode == DeleteMode::Permanent { DANGER } else { SUCCESS });
+                        ui.label(RichText::new(h.finished_local().format("%d %b %Y, %H:%M:%S").to_string()).strong().color(TEXT));
+                        let mode = h.mode();
+                        widgets::badge(ui, &mode.label().to_uppercase(), if mode == DeleteMode::Permanent { DANGER } else { SUCCESS });
+                        if h.cancelled {
+                            widgets::badge(ui, "STOPPED", WARN);
+                        }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.label(RichText::new(format_bytes(h.bytes)).size(18.0).strong().color(ACCENT));
                         });
@@ -1379,13 +1445,13 @@ impl CleanerApp {
                     ui.label(
                         RichText::new(format!(
                             "{} of {} files removed · {} changed since scan · {} blocked by safety · {} failed · {} empty folders removed · {:.1}s",
-                            format_count(h.removed_files() as u64),
+                            format_count(h.removed as u64),
                             format_count(h.requested as u64),
                             h.skipped_changed,
                             h.skipped_safety,
                             h.failed,
                             h.dirs_removed,
-                            h.elapsed.as_secs_f32()
+                            h.elapsed_secs
                         ))
                         .size(12.5)
                         .color(TEXT_DIM),
