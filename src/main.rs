@@ -9,7 +9,9 @@ mod logbook;
 mod logo;
 mod safety;
 mod scanner;
+mod settings;
 mod theme;
+mod updater;
 mod util;
 mod widgets;
 

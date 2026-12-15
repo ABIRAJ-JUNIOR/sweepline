@@ -2,6 +2,7 @@
 //! workspace, console and status bar.
 
 use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
@@ -17,9 +18,11 @@ use crate::cleaner::{self, CleanItem, CleanMsg, CleanReport, DeleteMode};
 use crate::history::{self, HistoryEntry, HistoryStore};
 use crate::logbook::{Level, LogBook};
 use crate::logo;
-use crate::safety::SafetyPolicy;
+use crate::safety::{normalize, SafetyPolicy};
 use crate::scanner::{self, CategoryScan, Notify, ScanMsg};
+use crate::settings::{Settings, SettingsStore};
 use crate::theme::{self, *};
+use crate::updater::{self, Release};
 use crate::util::{format_age, format_bytes, format_count};
 use crate::widgets;
 
@@ -96,6 +99,16 @@ struct Totals {
     sel_bytes: u64,
 }
 
+/// Where the "is there a newer Sweepline?" check stands.
+enum UpdateState {
+    Idle,
+    Checking { rx: Receiver<Result<Option<Release>, String>>, manual: bool },
+    UpToDate,
+    Available(Release),
+    Downloading { rx: Receiver<Result<PathBuf, String>>, release: Release },
+    Failed(String),
+}
+
 pub struct CleanerApp {
     categories: Vec<Category>,
     enabled: Vec<bool>,
@@ -125,6 +138,18 @@ pub struct CleanerApp {
     history_store: HistoryStore,
     confirm_clear_history: bool,
 
+    /// Saved in settings.json whenever any of these change.
+    settings_store: SettingsStore,
+    saved_settings: Settings,
+    excluded: Vec<String>,
+    exclusion_input: String,
+    exclusion_error: Option<String>,
+    check_for_updates: bool,
+
+    update: UpdateState,
+    update_error: Option<String>,
+    update_banner_dismissed: bool,
+
     log: LogBook,
     console_open: bool,
     autoscan: bool,
@@ -134,12 +159,20 @@ impl CleanerApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         theme::apply(&cc.egui_ctx);
         let categories = categories::discover();
+        let mut log = LogBook::default();
+        let settings_store = SettingsStore::default_location();
+        let settings = settings_store.load().unwrap_or_else(|e| {
+            log.push(Level::Warn, e);
+            Settings::default()
+        });
         let enabled: Vec<bool> = categories
             .iter()
-            .map(|c| c.default_enabled && c.available())
+            .map(|c| c.available() && settings.categories.get(c.name).copied().unwrap_or(c.default_enabled))
             .collect();
         let n = categories.len();
-        let mut log = LogBook::default();
+        if !settings.excluded_folders.is_empty() {
+            log.push(Level::Info, format!("{} excluded folder(s) will be skipped.", settings.excluded_folders.len()));
+        }
         let available = categories.iter().filter(|c| c.available()).count();
         log.push(
             Level::Info,
@@ -162,12 +195,12 @@ impl CleanerApp {
                 Vec::new()
             }
         };
-        Self {
+        let mut app = Self {
             categories,
             enabled,
             results: (0..n).map(|_| None).collect(),
             live: vec![(0, 0); n],
-            policy: Arc::new(SafetyPolicy::from_env()),
+            policy: Arc::new(SafetyPolicy::from_env().with_exclusions(&settings.excluded_folders)),
             view: if std::env::args().any(|a| a == "--settings") {
                 View::Settings
             } else if std::env::args().any(|a| a == "--history") {
@@ -184,16 +217,247 @@ impl CleanerApp {
             scan: None,
             clean: None,
             last_scan: None,
-            min_age_hours: 24,
-            mode: DeleteMode::RecycleBin,
+            min_age_hours: settings.min_age_hours,
+            mode: if settings.delete_permanently { DeleteMode::Permanent } else { DeleteMode::RecycleBin },
             confirm: None,
             report_popup: None,
             history,
             history_store,
             confirm_clear_history: false,
+            settings_store,
+            excluded: settings.excluded_folders.clone(),
+            exclusion_input: String::new(),
+            exclusion_error: None,
+            check_for_updates: settings.check_for_updates,
+            saved_settings: settings,
+            update: UpdateState::Idle,
+            update_error: None,
+            update_banner_dismissed: false,
             log,
             console_open: false,
             autoscan: std::env::args().any(|a| a == "--scan"),
+        };
+        if app.check_for_updates && std::env::var_os("SWEEPLINE_NO_UPDATE_CHECK").is_none() {
+            app.start_update_check(&cc.egui_ctx, false);
+        }
+        app
+    }
+
+    // ------------------------------------------------------------- settings
+
+    fn current_settings(&self) -> Settings {
+        // Keep remembered choices for categories that are not on this PC now.
+        let mut categories = self.saved_settings.categories.clone();
+        for (i, c) in self.categories.iter().enumerate() {
+            if c.available() {
+                categories.insert(c.name.to_string(), self.enabled[i]);
+            }
+        }
+        Settings {
+            delete_permanently: self.mode == DeleteMode::Permanent,
+            min_age_hours: self.min_age_hours,
+            categories,
+            excluded_folders: self.excluded.clone(),
+            check_for_updates: self.check_for_updates,
+        }
+    }
+
+    /// Save settings.json when anything changed since the last save.
+    fn persist_settings(&mut self) {
+        let current = self.current_settings();
+        if current != self.saved_settings {
+            if let Err(e) = self.settings_store.save(&current) {
+                self.log.push(Level::Warn, e);
+            }
+            self.saved_settings = current;
+        }
+    }
+
+    /// Replace the excluded folders: rebuild the safety policy and drop
+    /// scan results that are now inside an excluded folder.
+    fn set_exclusions(&mut self, list: Vec<String>) {
+        self.excluded = list;
+        self.policy = Arc::new(SafetyPolicy::from_env().with_exclusions(&self.excluded));
+        let (mut files, mut bytes) = (0u64, 0u64);
+        for r in self.results.iter_mut().flatten() {
+            let roots = &r.roots;
+            let policy = &self.policy;
+            r.entries.retain(|e| {
+                let keep = policy.check_file(&e.path, &roots[e.root as usize]).is_ok();
+                if !keep {
+                    files += 1;
+                    bytes += e.size;
+                }
+                keep
+            });
+        }
+        if files > 0 {
+            self.log.push(
+                Level::Info,
+                format!("{} files ({}) left out of the scan results: they are in an excluded folder.", format_count(files), format_bytes(bytes)),
+            );
+        }
+        self.rows_dirty = true;
+    }
+
+    fn add_exclusion(&mut self, raw: &str) -> Result<String, String> {
+        let text = raw.trim().trim_matches('"').trim();
+        if text.is_empty() {
+            return Err("Type or paste a folder path first.".into());
+        }
+        let path = Path::new(text);
+        if !path.is_absolute() {
+            return Err(r"Use a full path, for example C:\Users\you\AppData\Local\MyApp\Cache".into());
+        }
+        if !path.is_dir() {
+            return Err("That folder does not exist.".into());
+        }
+        let key = normalize(path);
+        if self.excluded.iter().any(|x| normalize(Path::new(x)) == key) {
+            return Err("That folder is already excluded.".into());
+        }
+        let mut list = self.excluded.clone();
+        list.push(text.to_string());
+        self.set_exclusions(list);
+        self.log.push(Level::Info, format!("Excluded folder added: {text}"));
+        Ok(text.to_string())
+    }
+
+    fn remove_exclusion(&mut self, index: usize) {
+        if index < self.excluded.len() {
+            let mut list = self.excluded.clone();
+            let removed = list.remove(index);
+            self.set_exclusions(list);
+            self.log.push(Level::Info, format!("Excluded folder removed: {removed}. Scan again to include its files."));
+        }
+    }
+
+    // -------------------------------------------------------------- updates
+
+    fn start_update_check(&mut self, ctx: &egui::Context, manual: bool) {
+        let repaint = ctx.clone();
+        let rx = updater::spawn_check(env!("CARGO_PKG_VERSION"), Arc::new(move || repaint.request_repaint()));
+        self.update_error = None;
+        self.update = UpdateState::Checking { rx, manual };
+    }
+
+    fn start_update_download(&mut self, ctx: &egui::Context, release: Release) {
+        let repaint = ctx.clone();
+        self.log.push(Level::Info, format!("Downloading {} from GitHub...", release.setup_name));
+        let rx = updater::spawn_download(release.clone(), Arc::new(move || repaint.request_repaint()));
+        self.update_error = None;
+        self.update = UpdateState::Downloading { rx, release };
+    }
+
+    fn poll_update(&mut self, ctx: &egui::Context) {
+        use std::sync::mpsc::TryRecvError;
+        match std::mem::replace(&mut self.update, UpdateState::Idle) {
+            UpdateState::Checking { rx, manual } => match rx.try_recv() {
+                Err(TryRecvError::Empty) => self.update = UpdateState::Checking { rx, manual },
+                Ok(Ok(Some(release))) => {
+                    self.log.push(
+                        Level::Info,
+                        format!("Sweepline {} is available (you have {}).", release.version, env!("CARGO_PKG_VERSION")),
+                    );
+                    self.update_banner_dismissed = false;
+                    self.update = UpdateState::Available(release);
+                }
+                Ok(Ok(None)) => {
+                    if manual {
+                        self.log.push(Level::Info, "Sweepline is up to date.");
+                    }
+                    self.update = UpdateState::UpToDate;
+                }
+                Ok(Err(e)) => {
+                    self.log.push(Level::Warn, format!("Update check failed: {e}"));
+                    self.update = if manual { UpdateState::Failed(e) } else { UpdateState::Idle };
+                }
+                Err(TryRecvError::Disconnected) => self.update = UpdateState::Failed("the update check stopped".into()),
+            },
+            UpdateState::Downloading { rx, release } => match rx.try_recv() {
+                Err(TryRecvError::Empty) => self.update = UpdateState::Downloading { rx, release },
+                Ok(Ok(path)) => self.launch_installer(ctx, &path, release),
+                Ok(Err(e)) => {
+                    self.log.push(Level::Warn, format!("Update download failed: {e}"));
+                    self.update_error = Some(e);
+                    self.update = UpdateState::Available(release);
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.update_error = Some("the download stopped".into());
+                    self.update = UpdateState::Available(release);
+                }
+            },
+            other => self.update = other,
+        }
+    }
+
+    /// Start the verified installer and close, so the app's files are free.
+    fn launch_installer(&mut self, ctx: &egui::Context, path: &Path, release: Release) {
+        match std::process::Command::new(path).spawn() {
+            Ok(_) => {
+                self.log.push(Level::Info, format!("Started {}. Closing Sweepline so it can be updated.", release.setup_name));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Err(e) => {
+                let msg = format!("could not start the installer ({e}); it was saved to {}", path.display());
+                self.log.push(Level::Warn, msg.clone());
+                self.update_error = Some(msg);
+                self.update = UpdateState::Available(release);
+            }
+        }
+    }
+
+    fn update_banner(&mut self, ui: &mut egui::Ui) {
+        let (release, downloading) = match &self.update {
+            UpdateState::Available(r) if !self.update_banner_dismissed => (r.clone(), false),
+            UpdateState::Downloading { release, .. } => (release.clone(), true),
+            _ => return,
+        };
+        let busy = self.busy();
+        let (mut start, mut dismiss) = (false, false);
+        let error = self.update_error.clone();
+        Frame::new()
+            .fill(ACCENT.gamma_multiply(0.13))
+            .inner_margin(Margin { left: 20, right: 14, top: 7, bottom: 7 })
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("⬆").size(15.0).color(ACCENT));
+                    ui.label(RichText::new(format!("Sweepline {} is available", release.version)).strong().color(TEXT));
+                    ui.label(RichText::new(format!("You have {}.", env!("CARGO_PKG_VERSION"))).size(12.5).color(TEXT_DIM));
+                    if let Some(e) = &error {
+                        ui.add(egui::Label::new(RichText::new(format!("Update failed: {e}")).size(12.5).color(DANGER)).truncate());
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if downloading {
+                            ui.label(RichText::new("Downloading the installer…").size(12.5).color(TEXT_DIM));
+                            ui.spinner();
+                        } else {
+                            if widgets::small_button(ui, "Later").on_hover_text("Hide until Sweepline starts again").clicked() {
+                                dismiss = true;
+                            }
+                            ui.add_space(6.0);
+                            ui.hyperlink_to(RichText::new("What's new").size(12.5), &release.page_url);
+                            ui.add_space(8.0);
+                            let hint = if busy {
+                                "Wait for the scan or cleanup to finish.".to_string()
+                            } else {
+                                format!("Downloads {} from GitHub, closes Sweepline and opens the installer.", release.setup_name)
+                            };
+                            if widgets::primary_button(ui, "Update now", !busy).on_hover_text(hint).clicked() {
+                                start = true;
+                            }
+                        }
+                    });
+                });
+            });
+        ui.add(egui::Separator::default().spacing(0.0));
+        if dismiss {
+            self.update_banner_dismissed = true;
+        }
+        if start {
+            let ctx = ui.ctx().clone();
+            self.start_update_download(&ctx, release);
         }
     }
 
@@ -1051,6 +1315,7 @@ impl CleanerApp {
 
     fn central(&mut self, ui: &mut egui::Ui) {
         self.tab_strip(ui);
+        self.update_banner(ui);
         Frame::new().inner_margin(Margin { left: 20, right: 20, top: 14, bottom: 10 }).show(ui, |ui| {
             self.request_bar(ui);
         });
@@ -1155,6 +1420,11 @@ impl CleanerApp {
             let lines = [
                 format!("Only known cache and temp locations are scanned; files changed in the last {} hours are skipped.", self.min_age_hours),
                 format!("{} protected folders (System32, Program Files, Documents, Desktop, …) can never be touched.", self.policy.protected_paths().len()),
+                if self.excluded.is_empty() {
+                    "You can exclude your own folders in Settings › Excluded folders.".to_string()
+                } else {
+                    format!("{} folder(s) you excluded are never scanned or cleaned.", self.excluded.len())
+                },
                 "Symbolic links and junctions are never followed or deleted.".to_string(),
                 "Every file is re-verified right before removal (location, size and date unchanged).".to_string(),
                 mode_line,
@@ -1277,6 +1547,7 @@ impl CleanerApp {
         let rows = &self.rows;
         let results = &mut self.results;
         let categories = &self.categories;
+        let mut exclude_request: Option<String> = None;
 
         Frame::new()
             .fill(PANEL)
@@ -1342,6 +1613,7 @@ impl CleanerApp {
                                         .sense(Sense::click()),
                                 );
                                 let full = entry.display.clone();
+                                let folder = entry.folder().to_string();
                                 resp.on_hover_text(&full).context_menu(|ui| {
                                     if ui.button("📂 Open file location").clicked() {
                                         open_in_explorer(&full);
@@ -1349,6 +1621,15 @@ impl CleanerApp {
                                     }
                                     if ui.button("📋 Copy path").clicked() {
                                         ui.ctx().copy_text(full.clone());
+                                        ui.close_menu();
+                                    }
+                                    ui.separator();
+                                    if ui
+                                        .add_enabled(!busy, egui::Button::new("🚫 Exclude this folder"))
+                                        .on_hover_text(format!("Never scan or clean anything in {folder}"))
+                                        .clicked()
+                                    {
+                                        exclude_request = Some(folder.clone());
                                         ui.close_menu();
                                     }
                                 });
@@ -1373,6 +1654,11 @@ impl CleanerApp {
                 self.sort_desc = matches!(col, SortCol::Size | SortCol::Modified);
             }
             self.rows_dirty = true;
+        }
+        if let Some(folder) = exclude_request {
+            if let Err(e) = self.add_exclusion(&folder) {
+                self.log.push(Level::Warn, format!("Could not exclude {folder}: {e}"));
+            }
         }
     }
 
@@ -1464,6 +1750,10 @@ impl CleanerApp {
 
     fn settings_view(&mut self, ui: &mut egui::Ui) {
         let busy = self.busy();
+        let mut check_now = false;
+        let mut update_now: Option<Release> = None;
+        let mut add_exclusion = false;
+        let mut remove_exclusion: Option<usize> = None;
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.set_max_width(760.0);
             widgets::card(ui, |ui| {
@@ -1492,11 +1782,52 @@ impl CleanerApp {
                     ui.hyperlink_to(RichText::new(repo.trim_start_matches("https://")).size(13.0), repo);
                     ui.end_row();
                     ui.label(RichText::new("Updates").size(12.5).color(TEXT_FAINT));
-                    ui.hyperlink_to(RichText::new("Latest release").size(13.0), format!("{repo}/releases/latest"));
+                    ui.horizontal(|ui| {
+                        match &self.update {
+                            UpdateState::Idle => {
+                                ui.label(RichText::new("Not checked yet").size(13.0).color(TEXT_DIM));
+                            }
+                            UpdateState::Checking { .. } => {
+                                ui.spinner();
+                                ui.label(RichText::new("Checking GitHub…").size(13.0).color(TEXT_DIM));
+                            }
+                            UpdateState::UpToDate => {
+                                ui.label(RichText::new("✔ You have the latest version").size(13.0).color(SUCCESS));
+                            }
+                            UpdateState::Available(r) => {
+                                ui.label(RichText::new(format!("Version {} is available", r.version)).size(13.0).strong().color(ACCENT));
+                                if widgets::small_button(ui, "Update now").clicked() && !busy {
+                                    update_now = Some(r.clone());
+                                }
+                            }
+                            UpdateState::Downloading { .. } => {
+                                ui.spinner();
+                                ui.label(RichText::new("Downloading the installer…").size(13.0).color(TEXT_DIM));
+                            }
+                            UpdateState::Failed(e) => {
+                                ui.add(egui::Label::new(RichText::new(format!("Could not check: {e}")).size(12.5).color(WARN)).truncate());
+                            }
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("");
+                    ui.horizontal(|ui| {
+                        let checking = matches!(self.update, UpdateState::Checking { .. } | UpdateState::Downloading { .. });
+                        if widgets::small_button(ui, "Check now").clicked() && !checking {
+                            check_now = true;
+                        }
+                        ui.add_space(6.0);
+                        ui.checkbox(&mut self.check_for_updates, RichText::new("Check when Sweepline starts").size(12.5).color(TEXT_DIM));
+                        ui.add_space(6.0);
+                        ui.hyperlink_to(RichText::new("All releases").size(12.5), format!("{repo}/releases"));
+                    });
                     ui.end_row();
                 });
                 ui.add_space(8.0);
                 ui.label(RichText::new("Tip: run as administrator to include Windows Update and Delivery Optimization caches.").size(12.0).color(TEXT_FAINT));
+                if let Some(dir) = self.settings_store.path().parent() {
+                    ui.label(RichText::new(format!("Your settings and history are saved in {}", dir.display())).size(12.0).color(TEXT_FAINT));
+                }
             });
             ui.add_space(12.0);
             widgets::card(ui, |ui| {
@@ -1531,6 +1862,48 @@ impl CleanerApp {
             ui.add_space(12.0);
             widgets::card(ui, |ui| {
                 ui.set_width(ui.available_width());
+                widgets::section_title(ui, "Excluded folders");
+                ui.label(
+                    RichText::new("Sweepline never scans or cleans anything inside these folders. Use it for caches you want to keep. You can also right-click a file in Scan Results and choose Exclude this folder.")
+                        .size(12.0)
+                        .color(TEXT_DIM),
+                );
+                ui.add_space(6.0);
+                if self.excluded.is_empty() {
+                    ui.label(RichText::new("No folders excluded.").size(12.5).color(TEXT_FAINT));
+                }
+                for (i, p) in self.excluded.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("🚫").size(11.0).color(TEXT_FAINT));
+                        ui.add(egui::Label::new(RichText::new(p).monospace().size(12.0).color(TEXT)).truncate());
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.add_enabled(!busy, egui::Button::new(RichText::new("Remove").size(12.0)).small()).clicked() {
+                                remove_exclusion = Some(i);
+                            }
+                        });
+                    });
+                }
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let width = (ui.available_width() - 70.0).max(120.0);
+                    let resp = ui.add_enabled(
+                        !busy,
+                        egui::TextEdit::singleline(&mut self.exclusion_input)
+                            .hint_text(r"Folder path, e.g. C:\Users\you\AppData\Local\MyApp\Cache")
+                            .desired_width(width),
+                    );
+                    let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if widgets::secondary_button(ui, "Add", !busy).clicked() || (enter && !busy) {
+                        add_exclusion = true;
+                    }
+                });
+                if let Some(e) = &self.exclusion_error {
+                    ui.label(RichText::new(e).size(12.0).color(DANGER));
+                }
+            });
+            ui.add_space(12.0);
+            widgets::card(ui, |ui| {
+                ui.set_width(ui.available_width());
                 widgets::section_title(ui, "Protected locations");
                 ui.label(
                     RichText::new("Nothing inside these folders is ever deleted, even if a cleanup location were to point there.")
@@ -1546,6 +1919,27 @@ impl CleanerApp {
                 }
             });
         });
+
+        let ctx = ui.ctx().clone();
+        if check_now {
+            self.start_update_check(&ctx, true);
+        }
+        if let Some(release) = update_now {
+            self.start_update_download(&ctx, release);
+        }
+        if add_exclusion {
+            let input = self.exclusion_input.clone();
+            match self.add_exclusion(&input) {
+                Ok(_) => {
+                    self.exclusion_input.clear();
+                    self.exclusion_error = None;
+                }
+                Err(e) => self.exclusion_error = Some(e),
+            }
+        }
+        if let Some(i) = remove_exclusion {
+            self.remove_exclusion(i);
+        }
     }
 
     // --------------------------------------------------------------- modals
@@ -1761,6 +2155,8 @@ impl eframe::App for CleanerApp {
             }
         }
         self.poll_jobs();
+        self.poll_update(ctx);
+        self.persist_settings();
         if self.rows_dirty && self.view == View::Results {
             self.rebuild_rows();
         }

@@ -65,6 +65,8 @@ pub struct SafetyPolicy {
     protected: Vec<String>,
     /// Folders that a cleanup location must never equal or contain.
     broad: Vec<String>,
+    /// Folders the user excluded: never scanned, never cleaned.
+    excluded: Vec<String>,
 }
 
 impl SafetyPolicy {
@@ -82,7 +84,21 @@ impl SafetyPolicy {
         Self {
             protected: clean(protected),
             broad: clean(broad),
+            excluded: Vec::new(),
         }
+    }
+
+    /// The same policy, plus folders the user chose to exclude.
+    pub fn with_exclusions(mut self, excluded: &[String]) -> Self {
+        let mut v: Vec<String> = excluded
+            .iter()
+            .map(|p| normalize(Path::new(p.trim())))
+            .filter(|p| !p.is_empty())
+            .collect();
+        v.sort();
+        v.dedup();
+        self.excluded = v;
+        self
     }
 
     /// Build the policy from this machine's well-known folders.
@@ -179,6 +195,9 @@ impl SafetyPolicy {
         if r.matches('\\').count() < 2 {
             return Err("location is too close to the drive root".into());
         }
+        if let Some(x) = self.excluded.iter().find(|x| is_within(&r, x)) {
+            return Err(format!("location is inside your excluded folder {x}"));
+        }
         if let Some(b) = self.broad.iter().find(|b| is_within(b, &r)) {
             return Err(format!("location would include the whole of {b}"));
         }
@@ -201,6 +220,9 @@ impl SafetyPolicy {
         }
         if let Some(p) = self.protected.iter().find(|p| is_within(&f, p)) {
             return Err(format!("inside protected folder {p}"));
+        }
+        if let Some(x) = self.excluded.iter().find(|x| is_within(&f, x)) {
+            return Err(format!("inside your excluded folder {x}"));
         }
         Ok(())
     }
@@ -273,5 +295,18 @@ mod tests {
         assert!(p
             .check_file(Path::new(r"C:\Windows\System32\kernel32.dll"), &sneaky)
             .is_err());
+    }
+
+    #[test]
+    fn excluded_folders_are_never_scanned_or_cleaned() {
+        let p = policy().with_exclusions(&[r"C:\Users\me\AppData\Local\Temp\Keep\".into(), "  ".into()]);
+        let root = PathBuf::from(r"C:\Users\me\AppData\Local\Temp");
+        assert!(p.check_root(&root).is_ok(), "excluding a subfolder keeps the rest of the location");
+        assert!(p.check_file(&root.join(r"keep\a.tmp"), &root).is_err());
+        assert!(p.check_file(&root.join(r"KEEP\sub\b.log"), &root).is_err(), "case-insensitive");
+        assert!(p.check_file(&root.join(r"keeper\c.tmp"), &root).is_ok(), "component-aware");
+        assert!(p.check_root(&root.join("Keep")).is_err());
+        let whole = policy().with_exclusions(&[root.to_string_lossy().into_owned()]);
+        assert!(whole.check_root(&root).is_err());
     }
 }

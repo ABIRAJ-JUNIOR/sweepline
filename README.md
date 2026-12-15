@@ -71,9 +71,20 @@ Options:
 - `--settings` open the Settings tab (version, developer and GitHub links are at the top)
 - `--history` open the History tab
 
-Cleanup history is saved in `%LOCALAPPDATA%\Sweepline\history.json` (counts
-and sizes only, never file paths; the last 200 cleanups) and can be cleared
-from the History tab.
+Sweepline keeps its data in `%LOCALAPPDATA%\Sweepline`:
+
+- `settings.json`: deletion method, the "skip recently used files" age, which
+  categories are ticked, your excluded folders and the update-check switch.
+  Saved as soon as you change something.
+- `history.json`: cleanup history (counts and sizes only, never file paths;
+  the last 200 cleanups). Clear it from the History tab.
+
+**Updates.** When Sweepline starts it asks GitHub for the latest release (one
+anonymous request to the public releases API; turn it off in Settings). If a
+newer version exists, a banner offers **Update now**: it downloads
+`Sweepline-Setup-v….exe` from this repository's releases, checks its size and
+the SHA-256 that GitHub publishes for it, closes Sweepline and opens the
+installer. `SWEEPLINE_NO_UPDATE_CHECK=1` skips the check at start.
 
 > If the project lives in a very deep folder and linking fails with
 > `LNK1104`, the path is too long for the MSVC linker. Build with a short
@@ -98,6 +109,9 @@ Developer (off by default): npm, pip, Yarn, NuGet, Cargo registry caches.
   profile, AppData itself, Program Files, etc.
 - Protected folders (System32, WinSxS, Installer, Program Files, Documents,
   Desktop, Downloads, Pictures, OneDrive, ...) can never be deleted from.
+- **Excluded folders** (Settings, or right-click a file in Scan Results and
+  choose *Exclude this folder*) are never scanned or cleaned, and are also
+  re-checked right before removal.
 - Symlinks and junctions are never followed or deleted.
 - Right before removal each file is re-checked: still inside its location
   (also after resolving the real path), unchanged size and date, regular file.
@@ -108,7 +122,9 @@ Developer (off by default): npm, pip, Yarn, NuGet, Cargo registry caches.
 
 ```powershell
 cargo test
+cargo test --release -- --ignored   # also downloads and verifies the real latest installer
 ```
 
-Covers the path rules, protected-folder blocking, "changed since scan"
-skipping and empty-folder pruning (on real temporary files).
+Covers the path rules, protected and excluded folders, "changed since scan"
+skipping, empty-folder pruning (on real temporary files), saving settings and
+history, version comparison and installer download checks.
