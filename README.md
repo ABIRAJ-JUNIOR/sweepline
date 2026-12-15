@@ -109,9 +109,11 @@ Developer (off by default): npm, pip, Yarn, NuGet, Cargo registry caches.
   profile, AppData itself, Program Files, etc.
 - Protected folders (System32, WinSxS, Installer, Program Files, Documents,
   Desktop, Downloads, Pictures, OneDrive, ...) can never be deleted from.
-- **Excluded folders** (Settings, or right-click a file in Scan Results and
-  choose *Exclude this folder*) are never scanned or cleaned, and are also
-  re-checked right before removal.
+- **Excluded folders** (Settings: type a path or click *Browse…*; or
+  right-click a file in Scan Results and choose *Exclude this folder*) are
+  never scanned or cleaned, and are also re-checked right before removal.
+- Settings › Data has *Open folder* (where settings and history live) and
+  *Restore default settings* (keeps excluded folders and history).
 - Symlinks and junctions are never followed or deleted.
 - Right before removal each file is re-checked: still inside its location
   (also after resolving the real path), unchanged size and date, regular file.

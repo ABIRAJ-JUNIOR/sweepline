@@ -149,6 +149,8 @@ pub struct CleanerApp {
     update: UpdateState,
     update_error: Option<String>,
     update_banner_dismissed: bool,
+    confirm_reset: bool,
+    show_protected: bool,
 
     log: LogBook,
     console_open: bool,
@@ -233,6 +235,8 @@ impl CleanerApp {
             update: UpdateState::Idle,
             update_error: None,
             update_banner_dismissed: false,
+            confirm_reset: false,
+            show_protected: false,
             log,
             console_open: false,
             autoscan: std::env::args().any(|a| a == "--scan"),
@@ -1750,173 +1754,282 @@ impl CleanerApp {
 
     fn settings_view(&mut self, ui: &mut egui::Ui) {
         let busy = self.busy();
+        let version = env!("CARGO_PKG_VERSION");
+        let repo = env!("CARGO_PKG_REPOSITORY");
         let mut check_now = false;
         let mut update_now: Option<Release> = None;
         let mut add_exclusion = false;
+        let mut browse = false;
         let mut remove_exclusion: Option<usize> = None;
+        let mut open_data_folder = false;
+        let mut reset = false;
+
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.set_max_width(760.0);
-            widgets::card(ui, |ui| {
-                ui.set_width(ui.available_width());
-                widgets::section_title(ui, "About");
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    let (r, _) = ui.allocate_exact_size(egui::vec2(44.0, 44.0), Sense::hover());
-                    logo::paint(ui.painter(), r);
-                    ui.add_space(6.0);
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new("Sweepline").size(17.0).strong().color(TEXT));
-                        ui.label(RichText::new(format!("Version {} · built with Rust and egui", env!("CARGO_PKG_VERSION"))).size(12.5).color(TEXT_DIM));
-                    });
-                });
-                ui.add_space(10.0);
-                let repo = env!("CARGO_PKG_REPOSITORY");
-                egui::Grid::new("about_grid").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
-                    ui.label(RichText::new("Developer").size(12.5).color(TEXT_FAINT));
-                    ui.label(RichText::new(DEVELOPER).size(13.0).color(TEXT));
-                    ui.end_row();
-                    ui.label(RichText::new("GitHub").size(12.5).color(TEXT_FAINT));
-                    ui.hyperlink_to(RichText::new(format!("@{GITHUB_USER}")).size(13.0), format!("https://github.com/{GITHUB_USER}"));
-                    ui.end_row();
-                    ui.label(RichText::new("Source code").size(12.5).color(TEXT_FAINT));
-                    ui.hyperlink_to(RichText::new(repo.trim_start_matches("https://")).size(13.0), repo);
-                    ui.end_row();
-                    ui.label(RichText::new("Updates").size(12.5).color(TEXT_FAINT));
-                    ui.horizontal(|ui| {
-                        match &self.update {
-                            UpdateState::Idle => {
-                                ui.label(RichText::new("Not checked yet").size(13.0).color(TEXT_DIM));
-                            }
-                            UpdateState::Checking { .. } => {
-                                ui.spinner();
-                                ui.label(RichText::new("Checking GitHub…").size(13.0).color(TEXT_DIM));
-                            }
-                            UpdateState::UpToDate => {
-                                ui.label(RichText::new("✔ You have the latest version").size(13.0).color(SUCCESS));
-                            }
-                            UpdateState::Available(r) => {
-                                ui.label(RichText::new(format!("Version {} is available", r.version)).size(13.0).strong().color(ACCENT));
-                                if widgets::small_button(ui, "Update now").clicked() && !busy {
-                                    update_now = Some(r.clone());
-                                }
-                            }
-                            UpdateState::Downloading { .. } => {
-                                ui.spinner();
-                                ui.label(RichText::new("Downloading the installer…").size(13.0).color(TEXT_DIM));
-                            }
-                            UpdateState::Failed(e) => {
-                                ui.add(egui::Label::new(RichText::new(format!("Could not check: {e}")).size(12.5).color(WARN)).truncate());
-                            }
+            // Centred column, like a settings page in a desktop app.
+            let width = ui.available_width().min(700.0);
+            let pad = ((ui.available_width() - width) / 2.0).max(0.0);
+            ui.horizontal(|ui| {
+                ui.add_space(pad);
+                ui.vertical(|ui| {
+                    ui.set_width(width);
+                    ui.add_space(2.0);
+                    ui.label(RichText::new("Settings").size(22.0).strong().color(TEXT));
+                    ui.label(RichText::new("Changes are saved automatically.").size(12.5).color(TEXT_DIM));
+                    ui.add_space(20.0);
+
+                    // ---------------------------------------------- cleaning
+                    widgets::group_label(ui, "Cleaning");
+                    widgets::group(ui, |ui| {
+                        widgets::setting_row(
+                            ui,
+                            "Deletion method",
+                            "Recycle Bin lets you restore files. Space is freed when you empty it.",
+                            260.0,
+                            |ui| {
+                                widgets::segmented(
+                                    ui,
+                                    &mut self.mode,
+                                    &[(DeleteMode::RecycleBin, "Recycle Bin"), (DeleteMode::Permanent, "Delete permanently")],
+                                    !busy,
+                                );
+                            },
+                        );
+                        if self.mode == DeleteMode::Permanent {
+                            widgets::callout(ui, DANGER, "⚠", "Files are deleted straight away and cannot be recovered. Every cleanup still asks you to confirm.");
+                            ui.add_space(14.0);
+                        }
+                        widgets::row_divider(ui);
+                        widgets::setting_row(
+                            ui,
+                            "Skip recently used files",
+                            "Files changed within this time are left alone, in case a program still needs them. Applies from the next scan.",
+                            140.0,
+                            |ui| {
+                                ui.add_enabled_ui(!busy, |ui| age_combo(ui, &mut self.min_age_hours));
+                            },
+                        );
+                        if self.min_age_hours == 0 {
+                            widgets::callout(ui, WARN, "⚠", "Files that are in use right now may be listed. Locked files are skipped at cleanup time.");
+                            ui.add_space(14.0);
                         }
                     });
-                    ui.end_row();
-                    ui.label("");
-                    ui.horizontal(|ui| {
-                        let checking = matches!(self.update, UpdateState::Checking { .. } | UpdateState::Downloading { .. });
-                        if widgets::small_button(ui, "Check now").clicked() && !checking {
-                            check_now = true;
-                        }
-                        ui.add_space(6.0);
-                        ui.checkbox(&mut self.check_for_updates, RichText::new("Check when Sweepline starts").size(12.5).color(TEXT_DIM));
-                        ui.add_space(6.0);
-                        ui.hyperlink_to(RichText::new("All releases").size(12.5), format!("{repo}/releases"));
-                    });
-                    ui.end_row();
-                });
-                ui.add_space(8.0);
-                ui.label(RichText::new("Tip: run as administrator to include Windows Update and Delivery Optimization caches.").size(12.0).color(TEXT_FAINT));
-                if let Some(dir) = self.settings_store.path().parent() {
-                    ui.label(RichText::new(format!("Your settings and history are saved in {}", dir.display())).size(12.0).color(TEXT_FAINT));
-                }
-            });
-            ui.add_space(12.0);
-            widgets::card(ui, |ui| {
-                ui.set_width(ui.available_width());
-                widgets::section_title(ui, "Deletion method");
-                ui.add_space(6.0);
-                ui.add_enabled_ui(!busy, |ui| {
-                    ui.radio_value(&mut self.mode, DeleteMode::RecycleBin, "Move to Recycle Bin (recommended)");
-                    ui.label(RichText::new("Files can be restored. Disk space is freed when you empty the Recycle Bin.").size(12.0).color(TEXT_DIM));
-                    ui.add_space(4.0);
-                    ui.radio_value(&mut self.mode, DeleteMode::Permanent, "Delete permanently");
-                    ui.label(RichText::new("Frees space immediately. Files cannot be recovered.").size(12.0).color(TEXT_DIM));
-                });
-            });
-            ui.add_space(12.0);
-            widgets::card(ui, |ui| {
-                ui.set_width(ui.available_width());
-                widgets::section_title(ui, "Skip recently used files");
-                ui.add_space(6.0);
-                ui.add_enabled_ui(!busy, |ui| {
-                    ui.add(egui::Slider::new(&mut self.min_age_hours, 0..=168).suffix(" hours"));
-                });
-                ui.label(
-                    RichText::new("Files modified more recently than this are left alone, because a running program may still need them. Applies to the next scan.")
-                        .size(12.0)
-                        .color(TEXT_DIM),
-                );
-                if self.min_age_hours == 0 {
-                    widgets::callout(ui, WARN, "⚠", "With 0 hours, files that are in use right now may be listed. Locked files are skipped at cleanup time.");
-                }
-            });
-            ui.add_space(12.0);
-            widgets::card(ui, |ui| {
-                ui.set_width(ui.available_width());
-                widgets::section_title(ui, "Excluded folders");
-                ui.label(
-                    RichText::new("Sweepline never scans or cleans anything inside these folders. Use it for caches you want to keep. You can also right-click a file in Scan Results and choose Exclude this folder.")
-                        .size(12.0)
-                        .color(TEXT_DIM),
-                );
-                ui.add_space(6.0);
-                if self.excluded.is_empty() {
-                    ui.label(RichText::new("No folders excluded.").size(12.5).color(TEXT_FAINT));
-                }
-                for (i, p) in self.excluded.iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("🚫").size(11.0).color(TEXT_FAINT));
-                        ui.add(egui::Label::new(RichText::new(p).monospace().size(12.0).color(TEXT)).truncate());
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.add_enabled(!busy, egui::Button::new(RichText::new("Remove").size(12.0)).small()).clicked() {
-                                remove_exclusion = Some(i);
+                    ui.add_space(22.0);
+
+                    // ---------------------------------------------- scanning
+                    widgets::group_label(ui, "Scanning");
+                    widgets::group(ui, |ui| {
+                        ui.add_space(14.0);
+                        widgets::row_title(ui, "Excluded folders");
+                        widgets::row_desc(
+                            ui,
+                            "Sweepline never scans or cleans these folders. You can also right-click a file in Scan Results and choose Exclude this folder.",
+                        );
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            // Room for Browse… and Add, plus the field's own 8 px side padding.
+                            let field = (ui.available_width() - 216.0).max(140.0);
+                            let resp = ui.add_enabled(
+                                !busy,
+                                egui::TextEdit::singleline(&mut self.exclusion_input)
+                                    .hint_text(r"C:\Users\you\AppData\Local\MyApp\Cache")
+                                    .font(egui::TextStyle::Monospace)
+                                    .margin(Margin::symmetric(8, 8))
+                                    .desired_width(field),
+                            );
+                            let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            if widgets::secondary_button(ui, "Browse…", !busy).on_hover_text("Choose a folder").clicked() {
+                                browse = true;
+                            }
+                            if widgets::primary_button(ui, "Add", !busy && !self.exclusion_input.trim().is_empty()).clicked() || (enter && !busy) {
+                                add_exclusion = true;
                             }
                         });
+                        if let Some(e) = &self.exclusion_error {
+                            ui.add_space(2.0);
+                            ui.label(RichText::new(e).size(12.0).color(DANGER));
+                        }
+                        ui.add_space(10.0);
+                        Frame::new()
+                            .fill(BG)
+                            .stroke(Stroke::new(1.0_f32, BORDER))
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(Margin::symmetric(12, 6))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                if self.excluded.is_empty() {
+                                    ui.add_space(8.0);
+                                    ui.vertical_centered(|ui| {
+                                        ui.label(RichText::new("No folders excluded").size(12.5).color(TEXT_FAINT));
+                                    });
+                                    ui.add_space(8.0);
+                                }
+                                let last = self.excluded.len().saturating_sub(1);
+                                for (i, path) in self.excluded.iter().enumerate() {
+                                    ui.horizontal(|ui| {
+                                        widgets::icon(ui, widgets::Icon::Folder, TEXT_DIM);
+                                        let w = (ui.available_width() - 80.0).max(60.0);
+                                        widgets::fixed_label(ui, w, RichText::new(path).monospace().size(12.0).color(TEXT), false);
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if ui
+                                                .add_enabled(!busy, egui::Button::new(RichText::new("Remove").size(12.0)).small())
+                                                .on_hover_text("Scan this folder again from the next scan")
+                                                .clicked()
+                                            {
+                                                remove_exclusion = Some(i);
+                                            }
+                                        });
+                                    });
+                                    if i != last {
+                                        widgets::row_divider(ui);
+                                    }
+                                }
+                            });
+                        ui.add_space(14.0);
+                        widgets::row_divider(ui);
+                        ui.add_space(12.0);
+                        let protected = self.policy.protected_paths().len();
+                        ui.horizontal(|ui| {
+                            widgets::icon(ui, widgets::Icon::Lock, TEXT_FAINT);
+                            ui.label(
+                                RichText::new(format!("{protected} protected folders (System32, Program Files, Documents, Desktop, …) are never touched."))
+                                    .size(12.0)
+                                    .color(TEXT_DIM),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let label = if self.show_protected { "Hide" } else { "Show" };
+                                if widgets::link_button(ui, label).clicked() {
+                                    self.show_protected = !self.show_protected;
+                                }
+                            });
+                        });
+                        if self.show_protected {
+                            ui.add_space(4.0);
+                            for p in self.policy.protected_paths() {
+                                ui.label(RichText::new(p).monospace().size(11.5).color(TEXT_FAINT));
+                            }
+                        }
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            widgets::icon(ui, widgets::Icon::Shield, TEXT_FAINT);
+                            ui.label(
+                                RichText::new("Run Sweepline as administrator to also include Windows Update and Delivery Optimization caches.")
+                                    .size(12.0)
+                                    .color(TEXT_DIM),
+                            );
+                        });
+                        ui.add_space(14.0);
                     });
-                }
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    let width = (ui.available_width() - 70.0).max(120.0);
-                    let resp = ui.add_enabled(
-                        !busy,
-                        egui::TextEdit::singleline(&mut self.exclusion_input)
-                            .hint_text(r"Folder path, e.g. C:\Users\you\AppData\Local\MyApp\Cache")
-                            .desired_width(width),
-                    );
-                    let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if widgets::secondary_button(ui, "Add", !busy).clicked() || (enter && !busy) {
-                        add_exclusion = true;
-                    }
+                    ui.add_space(22.0);
+
+                    // ----------------------------------------------- updates
+                    widgets::group_label(ui, "Updates");
+                    widgets::group(ui, |ui| {
+                        let (dot, status) = match &self.update {
+                            UpdateState::Idle => (TEXT_FAINT, "Not checked yet".to_string()),
+                            UpdateState::Checking { .. } => (INFO, "Checking GitHub…".to_string()),
+                            UpdateState::UpToDate => (SUCCESS, "You're on the latest version".to_string()),
+                            UpdateState::Available(r) => (ACCENT, format!("Version {} is available", r.version)),
+                            UpdateState::Downloading { .. } => (ACCENT, "Downloading the update…".to_string()),
+                            UpdateState::Failed(e) => (WARN, format!("Could not check: {e}")),
+                        };
+                        let available = match &self.update {
+                            UpdateState::Available(r) => Some(r.clone()),
+                            _ => None,
+                        };
+                        let working = matches!(self.update, UpdateState::Checking { .. } | UpdateState::Downloading { .. });
+                        widgets::setting_row_with(
+                            ui,
+                            230.0,
+                            |ui| {
+                                widgets::row_title(ui, &format!("Version {version}"));
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    if working {
+                                        ui.add(egui::Spinner::new().size(11.0).color(dot));
+                                    } else {
+                                        widgets::status_dot(ui, dot);
+                                    }
+                                    ui.add(egui::Label::new(RichText::new(&status).size(12.0).color(if dot == TEXT_FAINT { TEXT_DIM } else { dot })).truncate());
+                                });
+                            },
+                            |ui| {
+                                if let Some(r) = &available {
+                                    if widgets::primary_button(ui, "Update now", !busy)
+                                        .on_hover_text(format!("Downloads {} from GitHub, closes Sweepline and opens the installer.", r.setup_name))
+                                        .clicked()
+                                    {
+                                        update_now = Some(r.clone());
+                                    }
+                                    ui.add_space(6.0);
+                                    ui.hyperlink_to(RichText::new("What's new").size(12.5).color(ACCENT), &r.page_url);
+                                } else {
+                                    if widgets::secondary_button(ui, "Check now", !working).clicked() {
+                                        check_now = true;
+                                    }
+                                    ui.add_space(6.0);
+                                    ui.hyperlink_to(RichText::new("Release notes").size(12.5).color(ACCENT), format!("{repo}/releases/tag/v{version}"));
+                                }
+                            },
+                        );
+                        widgets::row_divider(ui);
+                        widgets::setting_row(
+                            ui,
+                            "Check for updates when Sweepline starts",
+                            "One anonymous request to GitHub. Nothing about you or this PC is sent.",
+                            60.0,
+                            |ui| {
+                                widgets::toggle(ui, &mut self.check_for_updates);
+                            },
+                        );
+                    });
+                    ui.add_space(22.0);
+
+                    // -------------------------------------------------- data
+                    widgets::group_label(ui, "Data");
+                    widgets::group(ui, |ui| {
+                        let folder = self
+                            .settings_store
+                            .path()
+                            .parent()
+                            .map(|p| p.display().to_string())
+                            .unwrap_or_default();
+                        widgets::setting_row_with(
+                            ui,
+                            130.0,
+                            |ui| {
+                                widgets::row_title(ui, "Settings and history");
+                                ui.add(egui::Label::new(RichText::new(&folder).monospace().size(11.5).color(TEXT_DIM)).truncate());
+                            },
+                            |ui| {
+                                if widgets::secondary_button(ui, "Open folder", true).clicked() {
+                                    open_data_folder = true;
+                                }
+                            },
+                        );
+                        widgets::row_divider(ui);
+                        widgets::setting_row(
+                            ui,
+                            "Restore default settings",
+                            "Deletion method, skip time, ticked categories and update check go back to their defaults. Excluded folders and history are kept.",
+                            190.0,
+                            |ui| {
+                                if self.confirm_reset {
+                                    if widgets::danger_button(ui, "Reset", !busy).clicked() {
+                                        reset = true;
+                                    }
+                                    if widgets::secondary_button(ui, "Cancel", true).clicked() {
+                                        self.confirm_reset = false;
+                                    }
+                                } else if widgets::secondary_button(ui, "Reset…", !busy).clicked() {
+                                    self.confirm_reset = true;
+                                }
+                            },
+                        );
+                    });
+                    ui.add_space(26.0);
+                    settings_footer(ui, version, repo);
+                    ui.add_space(16.0);
                 });
-                if let Some(e) = &self.exclusion_error {
-                    ui.label(RichText::new(e).size(12.0).color(DANGER));
-                }
-            });
-            ui.add_space(12.0);
-            widgets::card(ui, |ui| {
-                ui.set_width(ui.available_width());
-                widgets::section_title(ui, "Protected locations");
-                ui.label(
-                    RichText::new("Nothing inside these folders is ever deleted, even if a cleanup location were to point there.")
-                        .size(12.0)
-                        .color(TEXT_DIM),
-                );
-                ui.add_space(6.0);
-                for p in self.policy.protected_paths() {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("🔒").size(11.0).color(TEXT_FAINT));
-                        ui.label(RichText::new(p).monospace().size(12.0).color(TEXT_DIM));
-                    });
-                }
             });
         });
 
@@ -1926,6 +2039,12 @@ impl CleanerApp {
         }
         if let Some(release) = update_now {
             self.start_update_download(&ctx, release);
+        }
+        if browse {
+            if let Some(dir) = rfd::FileDialog::new().set_title("Choose a folder Sweepline should never scan or clean").pick_folder() {
+                self.exclusion_input = dir.display().to_string();
+                add_exclusion = true;
+            }
         }
         if add_exclusion {
             let input = self.exclusion_input.clone();
@@ -1940,6 +2059,32 @@ impl CleanerApp {
         if let Some(i) = remove_exclusion {
             self.remove_exclusion(i);
         }
+        if open_data_folder {
+            if let Some(dir) = self.settings_store.path().parent() {
+                let _ = std::fs::create_dir_all(dir);
+                if let Err(e) = std::process::Command::new("explorer.exe").arg(dir).spawn() {
+                    self.log.push(Level::Warn, format!("Could not open {}: {e}", dir.display()));
+                }
+            }
+        }
+        if reset {
+            self.reset_settings();
+        }
+    }
+
+    /// Back to default settings; excluded folders and history are kept.
+    fn reset_settings(&mut self) {
+        let defaults = Settings::default();
+        self.mode = DeleteMode::RecycleBin;
+        self.min_age_hours = defaults.min_age_hours;
+        self.check_for_updates = defaults.check_for_updates;
+        for (i, c) in self.categories.iter().enumerate() {
+            self.enabled[i] = c.default_enabled && c.available();
+        }
+        // Forget remembered choices, also for categories not on this PC now.
+        self.saved_settings.categories.clear();
+        self.confirm_reset = false;
+        self.log.push(Level::Info, "Settings restored to their defaults (excluded folders and history kept).");
     }
 
     // --------------------------------------------------------------- modals
@@ -2128,6 +2273,59 @@ impl CleanerApp {
             self.console_open = true;
         }
     }
+}
+
+/// "24 hours", "3 days", "1 week" …
+fn age_label(hours: u32) -> String {
+    match hours {
+        0 => "Don't skip".into(),
+        1 => "1 hour".into(),
+        168 => "1 week".into(),
+        h if h >= 48 && h % 24 == 0 => format!("{} days", h / 24),
+        h => format!("{h} hours"),
+    }
+}
+
+fn age_combo(ui: &mut egui::Ui, hours: &mut u32) {
+    const OPTIONS: [u32; 7] = [0, 6, 12, 24, 48, 72, 168];
+    egui::ComboBox::from_id_salt("min_age_hours")
+        .selected_text(age_label(*hours))
+        .width(130.0)
+        .show_ui(ui, |ui| {
+            for h in OPTIONS {
+                ui.selectable_value(hours, h, age_label(h));
+            }
+            if !OPTIONS.contains(hours) {
+                let h = *hours;
+                ui.selectable_value(hours, h, age_label(h));
+            }
+        });
+}
+
+/// "[logo] Sweepline 0.1.8 · by Abiraj Vijayanathan · GitHub · Source code", centred.
+fn settings_footer(ui: &mut egui::Ui, version: &str, repo: &str) {
+    let font = egui::FontId::proportional(12.0);
+    let text = format!("Sweepline {version} · by {DEVELOPER} ·");
+    let measure = |s: &str| ui.fonts(|f| f.layout_no_wrap(s.to_string(), font.clone(), TEXT).size().x);
+    let (w_text, w_github, w_dot, w_source) = (measure(&text), measure("GitHub"), measure("·"), measure("Source code"));
+    let gap = 6.0;
+    let total = 16.0 + gap + w_text + gap + w_github + gap + w_dot + gap + w_source;
+    let (row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 18.0), Sense::hover());
+    let mut x = row.center().x - total / 2.0;
+    let y = row.center().y;
+    logo::paint(ui.painter(), egui::Rect::from_center_size(egui::pos2(x + 8.0, y), egui::vec2(16.0, 16.0)));
+    x += 16.0 + gap;
+    ui.painter().text(egui::pos2(x, y), egui::Align2::LEFT_CENTER, &text, font.clone(), TEXT_FAINT);
+    x += w_text + gap;
+    let link = |ui: &mut egui::Ui, x: f32, w: f32, label: &str, url: String| {
+        let rect = egui::Rect::from_min_size(egui::pos2(x, y - 9.0), egui::vec2(w + 2.0, 18.0));
+        ui.put(rect, egui::Hyperlink::from_label_and_url(RichText::new(label).size(12.0).color(ACCENT), url));
+    };
+    link(ui, x, w_github, "GitHub", format!("https://github.com/{GITHUB_USER}"));
+    x += w_github + gap;
+    ui.painter().text(egui::pos2(x, y), egui::Align2::LEFT_CENTER, "·", font.clone(), TEXT_FAINT);
+    x += w_dot + gap;
+    link(ui, x, w_source, "Source code", repo.to_string());
 }
 
 fn open_in_explorer(path: &str) {
